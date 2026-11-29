@@ -5,19 +5,77 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#ffffff">
   <title>Город N</title>
-  <link rel="stylesheet" href="style.css">
-  <script src="app.js" defer></script>
+  <link rel="stylesheet" href="style.css?v=auth3">
+  <script src="app.js?v=auth3" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-info-col">Перейти к содержанию</a>
   <div class="screen-wrapper">
-    <main class="screen-frame" data-current-screen="start">
+    <main class="screen-frame" data-current-screen="auth">
       <p id="game-error" role="alert" hidden></p>
 
       <!-- ЛЕВЫЕ 3 КОЛОНКИ: ИНФОРМАЦИОННЫЙ БЛОК -->
       <section class="info-col" id="main-info-col" tabindex="-1">
+        <!-- Экран авторизации -->
+        <div class="screen-view active" data-screen-view="auth">
+          <div class="auth-stage">
+            <div class="auth-hero" id="auth-art">
+              <img src="assets/intersect.png" alt="Город N — Экологический симулятор" class="start-slide active">
+              <img src="assets/start-2.jpg" alt="" class="start-slide" loading="lazy">
+              <img src="assets/start-3.jpg" alt="" class="start-slide" loading="lazy">
+              <img src="assets/start-4.jpg" alt="" class="start-slide" loading="lazy">
+              <img src="assets/start-5.jpg" alt="" class="start-slide" loading="lazy">
+            </div>
+            <div class="auth-body">
+              <section class="auth-panel" data-auth-panel="login">
+                <p id="auth-login-error" class="notice notice-error" role="alert" hidden></p>
+                <form id="auth-login-form" class="auth-form" novalidate>
+                  <div class="auth-field">
+                    <label class="sr-only" for="login-email">Email</label>
+                    <input id="login-email" name="email" type="email" autocomplete="email" placeholder="EMAIL" required>
+                  </div>
+                  <div class="auth-field">
+                    <label class="sr-only" for="login-password">Пароль</label>
+                    <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="ПАРОЛЬ" required>
+                  </div>
+                  <button type="submit" class="auth-submit" id="auth-login-submit">ВОЙТИ</button>
+                </form>
+              </section>
+
+              <section class="auth-panel" data-auth-panel="register" hidden>
+                <p id="auth-register-error" class="notice notice-error" role="alert" hidden></p>
+                <form id="auth-register-form" class="auth-form" novalidate>
+                  <div class="auth-field">
+                    <label class="sr-only" for="register-name">Имя</label>
+                    <input id="register-name" name="name" type="text" autocomplete="name" placeholder="ИМЯ" required>
+                  </div>
+                  <div class="auth-field">
+                    <label class="sr-only" for="register-email">Email</label>
+                    <input id="register-email" name="email" type="email" autocomplete="email" placeholder="EMAIL" required>
+                  </div>
+                  <div class="auth-field">
+                    <label class="sr-only" for="register-password">Пароль</label>
+                    <input id="register-password" name="password" type="password" autocomplete="new-password" placeholder="ПАРОЛЬ" required>
+                  </div>
+                  <div class="auth-field">
+                    <label class="sr-only" for="register-password-confirm">Повторите пароль</label>
+                    <input id="register-password-confirm" name="password_confirm" type="password" autocomplete="new-password" placeholder="ПОВТОРИТЕ ПАРОЛЬ" required>
+                  </div>
+                  <button type="submit" class="auth-submit" id="auth-register-submit">ЗАРЕГИСТРИРОВАТЬСЯ</button>
+                </form>
+              </section>
+
+              <section class="auth-panel" data-auth-panel="support" hidden>
+                <p class="auth-support-copy">
+                  Если возникли ошибки с входом или во время партии, напишите на почту <a href="mailto:exampe@exampe.com">exampe@exampe.com</a>
+                </p>
+              </section>
+            </div>
+          </div>
+        </div>
+
         <!-- Экран 1: Старт (Чёрно-белая галерея из макета) -->
-        <div class="screen-view active" data-screen-view="start">
+        <div class="screen-view" data-screen-view="start" hidden>
           <div class="start-art" id="start-art">
             <img src="assets/intersect.png" alt="Город N — Экологический симулятор" class="start-slide active" id="start-image">
             <img src="assets/start-2.jpg" alt="" class="start-slide" loading="lazy">
@@ -166,8 +224,20 @@
 
       <!-- ПРАВЫЕ 2 КОЛОНКИ: НЕПОДВИЖНЫЙ ПУЛЬТ УПРАВЛЕНИЯ -->
       <aside class="menu-col">
+        <!-- Меню: Авторизация -->
+        <div class="menu-view active" data-menu-view="auth">
+          <h1 class="menu-title">СИТУАЦИЯ В ГОРОДЕ N</h1>
+          <nav class="menu-grid" aria-label="Авторизация">
+            <div class="menu-items-group auth-menu-group">
+              <button type="button" class="menu-btn auth-mode-btn active" data-auth-mode="login" aria-current="true">ВХОД</button>
+              <button type="button" class="menu-btn auth-mode-btn" data-auth-mode="register">РЕГИСТРАЦИЯ</button>
+              <button type="button" class="menu-btn menu-link-secondary auth-mode-btn" data-auth-mode="support">ТЕХ. ПОДДЕРЖКА</button>
+            </div>
+          </nav>
+        </div>
+
         <!-- Меню: Старт -->
-        <div class="menu-view active" data-menu-view="start">
+        <div class="menu-view" data-menu-view="start" hidden>
           <h1 class="menu-title">СИТУАЦИЯ В ГОРОДЕ N</h1>
           <nav class="menu-grid" aria-label="Главное меню">
             <div class="menu-items-group">

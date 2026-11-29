@@ -218,6 +218,7 @@ a {
   justify-content: center;
 }
 
+.screen-view[data-screen-view="auth"]:not([hidden]),
 .screen-view[data-screen-view="debate"]:not([hidden]) {
   min-height: 100%;
   display: flex;
@@ -613,6 +614,127 @@ a {
 }
 
 /* ==========================================================================
+   ЭКРАН 0: Авторизация 
+   ========================================================================== */
+.auth-menu-group {
+  gap: 8px;
+}
+
+.auth-mode-btn {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.auth-mode-btn.active,
+.auth-mode-btn[aria-current="true"] {
+  color: var(--ink);
+  font-weight: 400;
+}
+
+.auth-mode-btn:hover:not(:disabled, [aria-disabled="true"]) {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.auth-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.auth-hero {
+  position: relative;
+  width: 100%;
+  height: clamp(240px, 40vh, 400px);
+  overflow: hidden;
+  background-color: var(--bg);
+  flex-shrink: 0;
+}
+
+.auth-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  margin-top: 28px;
+  width: 100%;
+  max-width: 380px;
+}
+
+.auth-panel:not([hidden]) {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  animation: viewEnter 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.auth-support-copy {
+  font-size: var(--text-body);
+  line-height: 22px;
+  color: var(--muted);
+}
+
+.auth-form {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.auth-field input:not([type="checkbox"], [type="radio"], [type="range"]),
+.auth-field textarea {
+  border: 0;
+  border-bottom: 1px solid var(--ink);
+  border-radius: 0;
+  padding: 6px 0;
+  min-height: 32px;
+  background: transparent;
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 18px;
+  letter-spacing: 0.03em;
+  color: var(--ink);
+  transition: border-color 0.14s ease;
+}
+
+.auth-field input:not([type="checkbox"], [type="radio"], [type="range"])::placeholder,
+.auth-field textarea::placeholder {
+  color: var(--muted);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  opacity: 0.85;
+}
+
+.auth-field input:not([type="checkbox"], [type="radio"], [type="range"]):focus,
+.auth-field textarea:focus {
+  border-bottom-color: var(--ink);
+  outline: none;
+}
+
+.auth-submit {
+  width: 100%;
+  min-height: 44px;
+  margin-top: auto;
+  padding: 10px 20px;
+  border: 0;
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.auth-submit:hover:not(:disabled) {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+/* ==========================================================================
    ЭКРАН 1: START (Главный экран)
    ========================================================================== */
 .start-art {
@@ -623,7 +745,8 @@ a {
   background-color: var(--bg);
 }
 
-.start-art img.start-slide {
+.start-art img.start-slide,
+.auth-hero img.start-slide {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -636,7 +759,8 @@ a {
   pointer-events: none;
 }
 
-.start-art img.start-slide.active {
+.start-art img.start-slide.active,
+.auth-hero img.start-slide.active {
   opacity: 1;
   z-index: 1;
 }
@@ -1839,7 +1963,6 @@ input[type="checkbox"] {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
 }
 
 .source-caption {
@@ -2030,6 +2153,7 @@ input[type="checkbox"] {
   .screen-view.active,
   .screen-view[data-screen-view="start"].active,
   .menu-view.active,
+  .auth-panel:not([hidden]),
   .questionnaire-heading,
   .questionnaire-section,
   .analysis-summary,
@@ -2116,10 +2240,14 @@ input[type="checkbox"] {
   .screen-view[data-screen-view="start"]:not([hidden]) {
     height: auto;
   }
-  .start-art {
+  .start-art,
+  .auth-hero {
     width: 100%;
     height: auto;
     aspect-ratio: 3 / 2;
+  }
+  .auth-body {
+    max-width: 100%;
   }
   .video-container {
     height: auto;

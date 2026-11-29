@@ -207,8 +207,11 @@
       this.busy = false;
       this.inputId = null;
       this.speechReveal = null;
+      this.authenticated = false;
+      this.authMode = 'login';
 
       window.addEventListener('hashchange', () => this.route());
+      this.bindAuth();
       document.querySelector('.skip-link').onclick = (event) => {
         event.preventDefault();
         $('main-info-col').focus();
@@ -286,17 +289,60 @@
     }
 
     initStartSlideshow() {
-      const slides = Array.from(document.querySelectorAll('#start-art .start-slide'));
-      if (slides.length < 2) return;
-      let current = 0;
+      const galleries = [
+        { screen: 'start', slides: Array.from(document.querySelectorAll('#start-art .start-slide')), current: 0 },
+        { screen: 'auth', slides: Array.from(document.querySelectorAll('#auth-art .start-slide')), current: 0 },
+      ].filter((gallery) => gallery.slides.length >= 2);
+      if (!galleries.length) return;
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
       setInterval(() => {
-        if (this.currentScreen !== 'start' || document.hidden || reduced.matches) return;
-        const next = (current + 1) % slides.length;
-        slides[current].classList.remove('active');
-        slides[next].classList.add('active');
-        current = next;
+        if (document.hidden || reduced.matches) return;
+        const gallery = galleries.find((item) => item.screen === this.currentScreen);
+        if (!gallery) return;
+        const next = (gallery.current + 1) % gallery.slides.length;
+        gallery.slides[gallery.current].classList.remove('active');
+        gallery.slides[next].classList.add('active');
+        gallery.current = next;
       }, 3800);
+    }
+
+    bindAuth() {
+      for (const button of document.querySelectorAll('.auth-mode-btn')) {
+        button.onclick = () => this.setAuthMode(button.dataset.authMode);
+      }
+      $('auth-login-form').onsubmit = (event) => {
+        event.preventDefault();
+        this.notice('auth-login-error', 'Авторизация будет подключена после согласования контракта с бэкендом.');
+      };
+      $('auth-register-form').onsubmit = (event) => {
+        event.preventDefault();
+        const password = $('register-password').value;
+        const confirm = $('register-password-confirm').value;
+        if (password && confirm && password !== confirm) {
+          this.notice('auth-register-error', 'Пароли не совпадают.');
+          return;
+        }
+        this.notice('auth-register-error', 'Регистрация будет подключена после согласования контракта с бэкендом.');
+      };
+    }
+
+    setAuthMode(mode) {
+      if (!['login', 'register', 'support'].includes(mode)) mode = 'login';
+      this.authMode = mode;
+      this.notice('auth-login-error');
+      this.notice('auth-register-error');
+      for (const button of document.querySelectorAll('.auth-mode-btn')) {
+        const match = button.dataset.authMode === mode;
+        button.classList.toggle('active', match);
+        if (match) button.setAttribute('aria-current', 'true');
+        else button.removeAttribute('aria-current');
+      }
+      for (const panel of document.querySelectorAll('.auth-panel')) {
+        panel.hidden = panel.dataset.authPanel !== mode;
+      }
+      $('main-info-col').scrollTop = 0;
+      const firstInput = document.querySelector(`.auth-panel[data-auth-panel="${mode}"] input, .auth-panel[data-auth-panel="${mode}"] textarea`);
+      firstInput?.focus({ preventScroll: true });
     }
 
     bindAutoHideScrollbars() {
@@ -418,6 +464,10 @@
     }
 
     async restore() {
+      if (!this.authenticated) {
+        this.route();
+        return;
+      }
       if (window.location.hash === '#instruction') this.screen('instruction');
       const gameId = localStorage.getItem(savedGame);
       if (gameId) {
@@ -435,6 +485,10 @@
     }
 
     route() {
+      if (!this.authenticated) {
+        this.navigate('auth');
+        return;
+      }
       const location = window.location.hash.slice(1);
       if (location === 'instruction' || location === 'start') {
         this.screen(location);
