@@ -12,6 +12,7 @@ from fastapi import Body, Header, Query, Request, Response
 
 from .game_contract import (ERROR_RESPONSES, EventPage, GameSnapshot, Instruction, InstructionAccepted, ManualInput,
                             SetupSettings, SPEECH_PHASES, validate_setup_settings)
+from .instruction_setup import interpret_settings
 from .sessions import COOKIE, SESSION_TTL, GameSession, SessionStore, error, logger, now
 
 
@@ -123,6 +124,14 @@ def register_session_routes(app, games):
         values, errors = validate_setup_settings(settings)
         if errors:
             raise error(422, "INVALID_SETTINGS", "Проверьте настройки ролей.", errors)
+        if values.get("setup_mode") == "manual":
+            revision = session.state["last_event_id"]
+            await interpret_settings(values["roles"], games.factory, games.options["model_request_lock"])
+            session = games.require(game_id, request)
+            if session.state["status"] != "draft":
+                raise error(409, "SETTINGS_LOCKED", "Настройки зафиксированы после запуска.")
+            if session.state["last_event_id"] != revision:
+                raise error(409, "SETTINGS_CHANGED", "Анкеты изменились в другой вкладке. Проверьте ответы и сохраните снова.")
         session.state["settings"] = values
         session.record["settings_saved"] = True
         session.emit("settings.saved")
@@ -130,7 +139,8 @@ def register_session_routes(app, games):
         return session.public()
 
     @app.post(f"{ROOT_PATH}/{{game_id}}/start", response_model=GameSnapshot, responses=ERROR_RESPONSES)
-    async def start(game_id: str, request: Request, key: KeyHeader = None):
+    async def start(game_id: str, request: Request, key: KeyHeader = None,
+                    settings_revision: Annotated[int | None, Header(alias="X-Settings-Revision", ge=0)] = None):
         key = require_key(key)
         session = games.require(game_id, request)
         started = False
@@ -140,6 +150,9 @@ def register_session_routes(app, games):
             if session.state["status"] == "draft":
                 if not session.record.get("settings_saved"):
                     raise error(409, "SETTINGS_REQUIRED", "Сохраните настройки перед запуском игры.")
+                if settings_revision is not None and settings_revision != session.state["last_event_id"]:
+                    raise error(409, "SETTINGS_CHANGED",
+                                "Настройки изменились в другой вкладке. Нажмите «Готово», чтобы запустить партию со своими ответами.")
                 session.state.update(status="running", phase="positions")
                 session.emit("phase.changed")
                 started = True
@@ -147,7 +160,7 @@ def register_session_routes(app, games):
                 raise error(409, "GAME_CANCELLED", "Партия отменена.")
             return session.public()
 
-        result = session.command(key, "start", None, apply)
+        result = session.command(key, "start", settings_revision, apply)
         if started:
             games.launch(session)
         return result

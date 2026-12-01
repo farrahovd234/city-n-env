@@ -111,7 +111,7 @@ class WebGameAPITests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(forecast_data["outcome_id"], outcome_id)
                     self.assertEqual(forecast_data["executed_rub"], executed_rub)
                     self.assertEqual(forecast_data["commissioning_month"], commissioning_month)
-                    self.assertEqual(forecast_data["model_version"], 3)
+                    self.assertEqual(forecast_data["model_version"], 4)
                     self.assertEqual(len(forecast_data["herald_text"].splitlines()), 1)
                     if images:
                         self.assertEqual(forecast_data["image_url"], f"/api/v1/illustrations/{outcome_id}.png")

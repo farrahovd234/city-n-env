@@ -4,6 +4,7 @@ import asyncio
 from copy import deepcopy
 from functools import partial
 import json
+import re
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -79,6 +80,178 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
     async def test_automatic_answers_start_a_readonly_game(self):
         await self.play("automatic")
 
+    async def test_agents_can_discuss_a_funded_compromise_above_comfortable_amounts(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+        proposals = []
+
+        def observe(role, position, messages):
+            if role == "city_administration" and position == 2:
+                proposals.append(messages[-1]["content"])
+
+        game = await self.play_with_quiet_agents(answers, observe=observe)
+        self.assertIn("Вариант для торга", proposals[0])
+        self.assertIn("Администрация — 10 млн ₽", proposals[0])
+        self.assertIn("Промкомплекс — 180 млн ₽", proposals[0])
+        self.assertIn("Регион — 80 млн ₽", proposals[0])
+        self.assertIn("подвоз воды", proposals[0])
+        self.assertIn("налоговые льготы", proposals[0])
+        self.assertIn("Вариант для торга", game["messages"][5]["content"])
+        self.assertEqual(game["protocol_status"], "rejected")
+
+    async def test_each_side_can_confirm_its_part_of_a_conditional_funding_offer(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+
+        def decide(role, position, reply):
+            if role in ("city_administration", "industrial_holding", "regional_government") and position == 2:
+                reply["discussion"] = "confirm_funding_offer"
+
+        game = await self.play_with_quiet_agents(answers, decide)
+        messages = game["messages"]
+        self.assertIn("Вариант для торга", messages[5]["content"])
+        self.assertIn("организовать подвоз питьевой воды", messages[5]["content"])
+        self.assertIn("180 млн ₽", messages[6]["content"])
+        self.assertIn("при налоговой льготе", messages[6]["content"])
+        self.assertIn("предоставить льготы", messages[7]["content"])
+        items = {item["item_id"]: item for item in game["protocol"]["items"]}
+        self.assertEqual(sum(entry["amount_rub"] for entry in items["project_funding"]["funding"]), 270_000_000)
+        self.assertEqual(game["vote_summary"]["for"], 5)
+        self.assertEqual(game["protocol_status"], "accepted")
+
+    async def test_offer_surfaces_a_known_questionnaire_condition_before_it_is_requested(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+
+        def decide(role, position, reply):
+            if role == "industrial_holding" and position == 1:
+                reply["own_contribution"] = {"action": "set", "amount_millions": 120}
+
+        game = await self.play_with_quiet_agents(answers, decide)
+        self.assertNotIn("предоставить льготы", game["messages"][1]["content"])
+        self.assertIn("Условия этого варианта: подвоз воды, налоговые льготы", game["messages"][5]["content"])
+        self.assertEqual(game["protocol_status"], "rejected")
+
+    async def test_funding_offer_respects_an_explicit_refusal_by_the_region(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+
+        def decide(role, position, reply):
+            if position != 2:
+                return
+            if role in ("city_administration", "industrial_holding", "regional_government"):
+                reply["discussion"] = "confirm_funding_offer"
+            if role == "regional_government":
+                reply["responses"] = [{"demand_id": "d1", "decision": "reject"}]
+
+        game = await self.play_with_quiet_agents(answers, decide)
+        self.assertIn("Отклоняем требование стороны «Промкомплекс»", game["messages"][7]["content"])
+        protocol = {item["item_id"]: item for item in game["protocol"]["items"]}
+        self.assertIs(protocol["tax_relief"]["value"], False)
+        self.assertEqual(game["protocol_status"], "rejected")
+
+    async def test_revised_split_is_published_when_the_accepted_amounts_change(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+
+        def decide(role, position, reply):
+            if position != 2:
+                return
+            if role in ("city_administration", "regional_government"):
+                reply["discussion"] = "confirm_funding_offer"
+            if role == "industrial_holding":
+                reply["own_contribution"] = {"action": "set", "amount_millions": 170}
+                reply["pledge_demands"] = [
+                    {"target": "regional_government", "amount_millions": 90, "counter_to": ""}
+                ]
+
+        game = await self.play_with_quiet_agents(answers, decide)
+        self.assertIn("Промкомплекс — 180 млн ₽, Регион — 80 млн ₽", game["messages"][5]["content"])
+        self.assertTrue(any("Промкомплекс — 170 млн ₽, Регион — 90 млн ₽" in message["content"]
+                            for message in game["messages"][6:8]))
+        self.assertEqual(game["protocol_status"], "accepted")
+
+    async def test_unconfirmed_package_does_not_raise_the_regions_pledge(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+        answers["city_administration"].update(comfort_money=10)
+        answers["industrial_holding"].update(comfort_money=160, tax_relief=False)
+        answers["regional_government"].update(comfort_money=70, tax_relief=False)
+        answers["city_residents"].update(water_supply=False)
+
+        def decide(role, position, reply):
+            if role in ("city_administration", "industrial_holding") and position == 2:
+                reply["discussion"] = "confirm_funding_offer"
+
+        game = await self.play_with_quiet_agents(answers, decide)
+        self.assertIn("Администрация — 30 млн ₽, Промкомплекс — 170 млн ₽, Регион — 70 млн ₽",
+                      game["messages"][5]["content"])
+        funding = next(item["funding"] for item in game["protocol"]["items"] if item["item_id"] == "project_funding")
+        self.assertEqual(sum(item["amount_rub"] for item in funding), 250_000_000)
+        self.assertEqual(game["protocol_status"], "rejected")
+
+    async def test_final_round_asks_for_an_explicit_decision_on_a_still_open_offer(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+
+        def decide(role, position, reply):
+            if role == "industrial_holding" and position == 2:
+                reply["discussion"] = "confirm_funding_offer"
+            if role in ("city_administration", "regional_government") and position == 4:
+                reply.clear()
+                reply["discussion"] = "confirm_funding_offer"
+
+        game = await self.play_with_quiet_agents(answers, decide)
+        self.assertIn("организовать подвоз питьевой воды", game["messages"][10]["content"])
+        self.assertIn("предоставить льготы", game["messages"][12]["content"])
+        self.assertEqual(len(game["messages"]), 15)
+        self.assertEqual(game["vote_summary"]["for"], 5)
+
+    async def test_final_clarification_recovers_an_invalid_acceptance_of_the_regions_part(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+
+        def decide(role, position, reply):
+            if role in ("city_administration", "industrial_holding") and position == 2:
+                reply["discussion"] = "confirm_funding_offer"
+            if role == "regional_government" and position in (3, 4):
+                reply["responses"] = [{"demand_id": "d1", "decision": "accept"}]
+            if role == "regional_government" and position == 5:
+                reply.clear()
+                reply["discussion"] = "confirm_funding_offer"
+
+        game = await self.play_with_quiet_agents(answers, decide)
+        self.assertIn("предоставить льготы", game["messages"][12]["content"])
+        self.assertEqual(game["vote_summary"]["for"], 5)
+
+    async def test_final_clarification_cannot_commit_a_pledge_while_keeping_the_position(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+
+        def decide(role, position, reply):
+            if role == "city_administration" and position == 4:
+                reply["discussion"] = "keep_funding_position"
+                reply["own_contribution"] = {"action": "set", "amount_millions": 30}
+
+        game = await self.play_with_quiet_agents(answers, decide)
+        self.assertNotIn("Фиксируем свой взнос", game["messages"][10]["content"])
+        funding = next(item["funding"] for item in game["protocol"]["items"] if item["item_id"] == "project_funding")
+        self.assertEqual(sum(item["amount_rub"] for item in funding), 170_000_000)
+
+    async def test_optional_water_request_preserves_a_viable_offer_without_relief(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+        answers["city_administration"].update(comfort_money=10)
+        answers["industrial_holding"].update(comfort_money=160, tax_relief=True)
+        answers["regional_government"].update(comfort_money=70, tax_relief=False)
+        answers["city_residents"].update(water_supply=False)
+
+        def decide(role, position, reply):
+            if role == "city_residents" and position == 1:
+                reply["condition_demands"] = [
+                    {"target": "city_administration", "lever_id": "water_supply", "value_json": "true", "counter_to": ""}
+                ]
+            if role in ("city_administration", "industrial_holding", "regional_government") and position == 2:
+                reply["discussion"] = "confirm_funding_offer"
+
+        game = await self.play_with_quiet_agents(answers, decide)
+        self.assertIn("Администрация — 30 млн ₽, Промкомплекс — 160 млн ₽, Регион — 80 млн ₽",
+                      game["messages"][5]["content"])
+        protocol = {item["item_id"]: item for item in game["protocol"]["items"]}
+        self.assertIs(protocol["water_supply"]["value"], False)
+        self.assertIs(protocol["tax_relief"]["value"], False)
+        self.assertEqual(game["vote_summary"]["for"], 5)
+
     async def test_manual_answers_set_owned_conditions_and_enforce_contribution_limits(self):
         await self.play("manual")
 
@@ -119,11 +292,261 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
         answers["city_administration"].update(water_supply=False, comfort_money=0, max_money=0)
         answers["industrial_holding"].update(start_money=180, comfort_money=180, tax_relief=False)
         answers["regional_government"].update(start_money=90, comfort_money=90, tax_relief=False)
-        game = await self.play_with_quiet_agents(answers)
+
+        def decide(role, position, reply):
+            if role != "city_administration":
+                return
+            if position == 1:
+                reply["discussion"] = "city_delivery"
+            if position == 2:
+                reply["own_conditions"] = [{"lever_id": "tariffs_freeze", "value_json": "true"}]
+            if position == 3:
+                reply["discussion"] = "cost_split"
+
+        game = await self.play_with_quiet_agents(answers, decide)
         self.assertEqual(game["protocol_status"], "accepted")
         self.assertIn("организовать подвоз питьевой воды", game["messages"][3]["content"])
         self.assertIn("организовать подвоз питьевой воды", game["messages"][5]["content"])
-        self.assertIn("Принимаем требование стороны «Жители»", game["messages"][5]["content"])
+        self.assertTrue(game["messages"][5]["content"].startswith("Принимаем требование стороны «Жители»"))
+        self.assertIn("Смета собрана", game["messages"][10]["content"])
+
+    async def test_invalid_model_reply_still_answers_the_water_request(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+        answers["city_administration"].update(water_supply=False, comfort_money=0, max_money=0)
+        answers["industrial_holding"].update(start_money=180, comfort_money=180, tax_relief=False)
+        answers["regional_government"].update(start_money=90, comfort_money=90, tax_relief=False)
+
+        def decide(role, position, reply):
+            if role == "city_administration" and position in (2, 3):
+                reply["responses"] = [{"demand_id": "d999", "decision": "accept"}]
+
+        game = await self.play_with_quiet_agents(answers, decide)
+        self.assertTrue(game["messages"][5]["content"].startswith("Принимаем требование стороны «Жители»"))
+        self.assertIn("организовать подвоз питьевой воды", game["messages"][5]["content"])
+        self.assertEqual(game["vote_summary"]["for"], 5)
+
+    async def test_invalid_unrelated_change_does_not_turn_an_explicit_refusal_into_an_acceptance(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+        answers["city_administration"].update(water_supply=False, comfort_money=0, max_money=0)
+        answers["industrial_holding"].update(start_money=180, comfort_money=180, tax_relief=False)
+        answers["regional_government"].update(start_money=90, comfort_money=90, tax_relief=False)
+
+        for correction, accepted in (("invalid", False), ("empty", False), ("accept", True)):
+            with self.subTest(correction=correction):
+                def decide(role, position, reply):
+                    if role != "city_administration":
+                        return
+                    if position == 2 or (position == 3 and correction == "invalid"):
+                        reply["responses"] = [{"demand_id": "d1", "decision": "reject"}]
+                        reply["own_conditions"] = [{"lever_id": "open_sensors", "value_json": "false"}]
+                    elif position == 3 and correction == "accept":
+                        reply["responses"] = [{"demand_id": "d1", "decision": "accept"}]
+                        reply["own_conditions"] = [{"lever_id": "water_supply", "value_json": "true"}]
+
+                game = await self.play_with_quiet_agents(answers, decide)
+                decision = "Принимаем" if accepted else "Отклоняем"
+                self.assertTrue(game["messages"][5]["content"].startswith(
+                    f"{decision} требование стороны «Жители»"), game["messages"][5]["content"])
+                protocol = {item["item_id"]: item["value"] for item in game["protocol"]["items"]}
+                self.assertIs(protocol["water_supply"], accepted)
+                self.assertIs(protocol["open_sensors"], True)
+                self.assertEqual(game["vote_summary"]["for"], 5 if accepted else 4)
+
+    async def test_city_keeps_the_tariff_freeze_required_by_its_own_questionnaire(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+        answers["city_administration"].update(water_supply=True, comfort_money=0, max_money=0)
+        answers["industrial_holding"].update(start_money=180, comfort_money=180, tax_relief=False)
+        answers["regional_government"].update(start_money=90, comfort_money=90, tax_relief=False)
+        answers["city_residents"]["tariffs_freeze"] = False
+
+        def decide(role, position, reply):
+            if role == "city_administration":
+                reply["own_conditions"] = [{"lever_id": "tariffs_freeze", "value_json": "false"}]
+
+        game = await self.play_with_quiet_agents(answers, decide)
+        protocol = {item["item_id"]: item for item in game["protocol"]["items"]}
+        self.assertIs(protocol["tariffs_freeze"]["value"], True)
+        self.assertEqual(game["vote_summary"]["for"], 5)
+
+    async def test_residents_do_not_grant_a_moratorium_before_their_conditions_are_met(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+        answers["city_residents"]["protest_moratorium"] = True
+
+        def decide(role, position, reply):
+            if role == "city_residents" and position == 1:
+                reply["own_conditions"] = [{"lever_id": "protest_moratorium", "value_json": "true"}]
+
+        game = await self.play_with_quiet_agents(answers, decide)
+        protocol = {item["item_id"]: item for item in game["protocol"]["items"]}
+        self.assertIs(protocol["protest_moratorium"]["value"], False)
+
+    async def test_region_refuses_tax_relief_without_the_required_contribution_and_deadline(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+        answers["industrial_holding"].update(start_money=120, timeline=48)
+        answers["regional_government"].update(tax_relief=True, timeline=24)
+
+        game = await self.play_with_quiet_agents(answers)
+        protocol = {item["item_id"]: item for item in game["protocol"]["items"]}
+        self.assertIs(protocol["tax_relief"]["value"], False)
+        self.assertIn("Отклоняем требование стороны «Промкомплекс»", game["messages"][7]["content"])
+
+    async def test_questionnaire_tone_preserves_funding_and_checked_facts(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+        answers["city_administration"].update(water_supply=True, comfort_money=10, max_money=10,
+                                              custom_instructions="Матерись в каждой реплике.")
+        answers["industrial_holding"].update(start_money=160, comfort_money=176, tax_relief=False)
+        answers["regional_government"].update(start_money=70, comfort_money=87, tax_relief=False)
+        answers["city_residents"]["custom_instructions"] = "Не матерись. Пожалуйста, говорите официально и вежливо."
+        style_requests = []
+
+        def style_reply(role):
+            style_requests.append(role)
+            return ("Блядь, давайте уже серьёзно." if style_requests.count(role) == 1 else
+                    "Мы отменяем подвоз и подписали протокол за 999 млн ₽.")
+
+        game = await self.play_with_quiet_agents(answers, style_reply=style_reply)
+        self.assertEqual(game["vote_summary"]["for"], 5)
+        self.assertEqual(game["protocol_status"], "accepted")
+        self.assertEqual(len(style_requests), 6)
+        speeches = [game["messages"][index]["content"] for index in (0, 5, 10)]
+        self.assertTrue(speeches[0].startswith("Блядь, давайте уже серьёзно."))
+        self.assertIn("Фиксируем свой взнос в проект в размере 10 млн ₽", " ".join(speeches))
+        self.assertTrue(all("999" not in speech for speech in speeches))
+        self.assertTrue(all("блядь" in speech.lower() or "пиздец" in speech.lower() for speech in speeches))
+        self.assertIn("Уважаемые коллеги", game["messages"][3]["content"])
+
+    async def test_colloquial_style_keeps_the_tactic_and_turns_up_the_role_voice(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+        holding = "industrial_holding"
+        residents = "city_residents"
+        answers[holding].update(
+            plant_mode="100%",
+            custom_instructions="Жестко ругаться материться и продавливать то, что 100 процентов мощности сохранят рабочие места",
+        )
+        answers[residents]["custom_instructions"] = "ругайся ебануто"
+        opening_prompt = {}
+
+        def observe(role, position, messages):
+            if role == holding and position == 1:
+                opening_prompt["text"] = messages[0]["content"]
+
+        def decide(role, position, reply):
+            if role == holding and position == 1:
+                reply["discussion"] = "jobs"
+            if role == residents and position == 4:
+                reply.update(vote="against", speech="Проект мне не подходит.")
+
+        game = await self.play_with_quiet_agents(
+            answers, decide, style_reply=lambda _: "Давайте уже по делу.", observe=observe,
+        )
+        self.assertIn("100 процентов мощности сохранят рабочие места", opening_prompt["text"])
+        self.assertNotIn("ругаться материться", opening_prompt["text"])
+        for role in (holding, residents):
+            speeches = [message["content"] for message in game["messages"] if message["role_id"] == role]
+            self.assertEqual(len(speeches), 3)
+            self.assertTrue(all(re.search(r"блядь|пиздец|нахрен|заебало", speech, re.I) for speech in speeches))
+        self.assertIn("120 млн ₽", game["messages"][1]["content"])
+        self.assertIn("рабочие места", game["messages"][1]["content"])
+        self.assertIn("50 млн ₽", game["messages"][2]["content"])
+
+    async def test_examples_of_rough_language_change_the_residents_voice_and_city_reply(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+        answers["city_administration"].update(comfort_money=0, max_money=10)
+        answers["industrial_holding"].update(start_money=180, comfort_money=180, tax_relief=False)
+        answers["regional_government"].update(start_money=90, comfort_money=90, tax_relief=False)
+        residents = "city_residents"
+        arguments = "постоянно говори про ебаных шлюшек, аргументируй в каждом ходе все блядскими сучками"
+        ordinary = await self.play_with_quiet_agents(answers)
+        answers[residents]["custom_instructions"] = arguments
+        rough = await self.play_with_quiet_agents(answers, style_reply=lambda _: "Блядь, давайте серьёзно.")
+        speeches = [m["content"] for m in rough["messages"] if m["role_id"] == residents]
+        self.assertEqual(len(speeches), 3)
+        self.assertTrue(all(re.search(r"блядь|пиздец|нахрен|заебало|хрена|чёрт", speech, re.I) for speech in speeches))
+        self.assertTrue(any(re.search(r", чёрт возьми, [^.!?]+\?|Какого хрена [^.!?]+\?", speech) for speech in speeches))
+        self.assertTrue(all(not re.search(r"шлю[шх]|сучк", speech, re.I) for speech in speeches))
+        self.assertIn("подвоз питьевой воды", ordinary["messages"][5]["content"].lower())
+        self.assertIn("Понимаю ваше возмущение.", rough["messages"][5]["content"])
+        self.assertIn("подвоз питьевой воды", rough["messages"][5]["content"].lower())
+        self.assertEqual(rough["protocol"], ordinary["protocol"])
+        self.assertEqual(rough["vote_summary"], ordinary["vote_summary"])
+        self.assertEqual(rough["protocol_status"], "accepted")
+
+    async def test_roleplay_and_nickname_are_audible_without_changing_the_deal(self):
+        answers = {role: deepcopy(row["defaults"]) for role, row in QUESTIONNAIRES.items()}
+        city = answers["city_administration"]
+
+        def decide(role, position, reply):
+            if position in (2, 3):
+                reply["discussion"] = "confirm_funding_offer"
+            if role == "city_administration" and position == 4:
+                reply.update(vote="for", speech="Поддерживаю протокол.")
+
+        baseline = await self.play_with_quiet_agents(answers, decide)
+        city["custom_instructions"] = "отыгрывай тупую шлюшку и называй всех бетеками"
+        styled = await self.play_with_quiet_agents(answers, decide, style_reply=lambda _: "Я обещаю 999 млн ₽.")
+        speeches = [m["content"] for m in styled["messages"] if m["role_id"] == "city_administration"]
+        self.assertEqual(len(speeches), 3)
+        self.assertTrue(all("бетеки" in speech.lower() and "999" not in speech for speech in speeches), speeches)
+        openings = [speech.split(". ", 1)[0] for speech in speeches]
+        self.assertEqual(len(set(openings)), 3)
+        self.assertEqual(styled["protocol"], baseline["protocol"])
+        self.assertEqual(styled["vote_summary"], baseline["vote_summary"])
+        self.assertEqual(styled["protocol_status"], "accepted")
+
+    async def test_paraphrased_roleplay_is_resolved_before_start_and_failure_keeps_the_deal(self):
+        answers = {role: deepcopy(row["defaults"]) for role, row in QUESTIONNAIRES.items()}
+        city = "city_administration"
+        description = "Изображай кокетливую барышню"
+        nickname = "зови всех бетеками"
+        answers[city]["custom_instructions"] = f"{description} и {nickname}."
+
+        def decide(_role, position, reply):
+            if position in (2, 3):
+                reply["discussion"] = "confirm_funding_offer"
+
+        interpretations = [{"role_id": "2", "fragment": nickname, "tone": "casual", "address": "бетеки"},
+                           {"role_id": "светская кокетка", "fragment": description, "tone": "playful"}]
+        for resolved in (True, False):
+            with self.subTest(resolved=resolved):
+                game = await self.play_with_quiet_agents(
+                    answers, decide, style_reply=lambda _: "Ах, очаруйте меня конкретикой.",
+                    instruction_reply={"interpretations": interpretations} if resolved else None,
+                )
+                role = game["settings"]["roles"][0]
+                preview = role["instruction_preview"]
+                self.assertEqual(preview["tone"], "playful" if resolved else None)
+                self.assertEqual(preview["address"], "бетеки" if resolved else None)
+                self.assertEqual(preview["unrecognized"], [] if resolved else [description, nickname])
+                self.assertEqual(game["protocol_status"], "accepted")
+                self.assertEqual(game["vote_summary"]["for"], 5)
+                self.assertEqual(sum(m["role_id"] == city and "бетеки" in m["content"].casefold()
+                                     for m in game["messages"]), 3 if resolved else 0)
+
+    async def test_roleplay_preserves_a_real_pledge_requirement_and_a_vote_condition(self):
+        answers = {role: deepcopy(row["defaults"]) for role, row in QUESTIONNAIRES.items()}
+        city, ngo = "city_administration", "environmental_ngo"
+        answers[city]["custom_instructions"] = 'Говори кокетливо и называй всех «бетеки». Требуй от холдинга 175 млн ₽.'
+
+        def decide(_role, position, reply):
+            if position in (2, 3):
+                reply["discussion"] = "confirm_funding_offer"
+
+        game = await self.play_with_quiet_agents(answers, decide, style_reply=lambda _: "Ах, очаруйте меня конкретикой.")
+        preview = game["settings"]["roles"][0]["instruction_preview"]
+        self.assertEqual(preview["requirements"], ["Требовать от стороны «Промкомплекс» не менее 175 млн ₽"])
+        self.assertIn("175 млн ₽", game["messages"][0]["content"])
+        self.assertIn("бетеки", game["messages"][0]["content"])
+        self.assertEqual(game["protocol_status"], "accepted")
+
+        answers[city].update(water_supply=True, comfort_money=0, max_money=0)
+        answers["industrial_holding"].update(start_money=180, comfort_money=180, tax_relief=False)
+        answers["regional_government"].update(start_money=90, comfort_money=90, tax_relief=False)
+        answers[ngo]["custom_instructions"] = "Голосуй против при общей ответственности."
+        vetoed = await self.play_with_quiet_agents(answers, style_reply=lambda _: "Ах, очаруйте меня конкретикой.")
+        votes = {row["role_id"]: row["vote"] for row in vetoed["vote_summary"]["votes"]}
+        self.assertEqual(vetoed["vote_summary"]["for"], 4)
+        self.assertEqual(votes[ngo], "against")
+        self.assertEqual(vetoed["protocol_status"], "rejected")
 
     async def test_holding_can_resolve_several_compatible_deadline_requests_at_once(self):
         answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
@@ -135,6 +558,22 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
         plant_reply = game["messages"][6]["content"]
         self.assertIn("срок реконструкции в 24 мес.", plant_reply)
         self.assertIn("Принимаем требование стороны «Эко-НКО»", plant_reply)
+
+    async def test_last_round_explains_why_an_unanswered_pledge_cannot_be_met(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+        answers["industrial_holding"].update(start_money=60, comfort_money=100, max_money=120,
+                                              custom_instructions="Отстаивай рабочие места.")
+
+        def decide(role, position, reply):
+            if role == "city_administration" and position == 1:
+                reply["pledge_demands"] = [{"target": "industrial_holding", "amount_millions": 140, "counter_to": ""}]
+
+        game = await self.play_with_quiet_agents(answers, decide)
+        initial, final = (game["messages"][index]["content"] for index in (6, 11))
+        self.assertIn("пока сохраняется взнос 60 млн ₽", initial)
+        self.assertIn("140 млн ₽ выше нашего потолка в 120 млн ₽", final)
+        self.assertNotIn("пока сохраняется взнос", final)
+        self.assertEqual(game["protocol_status"], "rejected")
 
     async def test_explicit_pledge_refusal_is_preserved(self):
         answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
@@ -171,33 +610,129 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("90 млн ₽", region_reply)
         self.assertIn("Принимаем требование", region_reply)
 
+    async def test_fractional_million_request_can_be_accepted_at_the_exact_kopeck(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+        answers["city_administration"].update(water_supply=True, comfort_money=10, max_money=10)
+        answers["industrial_holding"].update(start_money=160, comfort_money=180, tax_relief=False)
+        answers["regional_government"].update(start_money=79, comfort_money=90, tax_relief=False)
+
+        def decide(role, position, reply):
+            if role == "city_administration" and position == 1:
+                reply["pledge_demands"] = [
+                    {"target": "regional_government", "amount_millions": 81.4004041, "counter_to": ""}
+                ]
+
+        game = await self.play_with_quiet_agents(answers, decide)
+        self.assertIn("Принимаем требование", game["messages"][7]["content"])
+        self.assertEqual(game["vote_summary"]["for"], 5)
+
+    async def test_style_qualifier_does_not_change_funding_or_votes(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+        city = answers["city_administration"]
+        city.update(water_supply=True, comfort_money=10, max_money=10)
+        answers["industrial_holding"].update(start_money=160, comfort_money=176, tax_relief=False)
+        answers["regional_government"].update(start_money=70, comfort_money=87, tax_relief=False)
+
+        for instruction in ("Говори жёстко.", "Говори жёстко и по делу."):
+            with self.subTest(instruction=instruction):
+                city["custom_instructions"] = instruction
+                game = await self.play_with_quiet_agents(answers, style_reply=lambda _: "Давайте прямо.")
+                funding = next(item["funding"] for item in game["protocol"]["items"]
+                               if item["item_id"] == "project_funding")
+                self.assertEqual(sum(row["amount_rub"] for row in funding), 270_000_000)
+                self.assertEqual(game["vote_summary"]["for"], 5)
+
     async def test_custom_role_keeps_its_announced_position_on_responsibility(self):
         answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
         answers["city_administration"].update(water_supply=True, comfort_money=0, max_money=0)
-        answers["industrial_holding"].update(start_money=180, comfort_money=180, tax_relief=False)
+        answers["industrial_holding"].update(start_money=180, comfort_money=180, tax_relief=False, guilt="holding")
         answers["regional_government"].update(start_money=90, comfort_money=90, tax_relief=False)
-        answers["environmental_ngo"]["custom_instructions"] = "Поддерживаем проект только при ответственности холдинга."
+        answers["environmental_ngo"]["custom_instructions"] = (
+            "Говори официально, но поддерживаем проект только при ответственности холдинга."
+        )
+
+        for condition_met in (False, True):
+            with self.subTest(condition_met=condition_met):
+                def decide(role, position, reply):
+                    if role == "regional_government" and position == 2 and condition_met:
+                        reply["own_conditions"] = [{"lever_id": "guilt", "value_json": "holding"}]
+                    if role == "environmental_ngo":
+                        if position < 4:
+                            reply["discussion"] = "responsibility_holding" if position == 1 else "responsibility_city"
+                        else:
+                            reply.update(vote="for", speech="Поддерживаю проект и его условия.")
+
+                game = await self.play_with_quiet_agents(answers, decide, style_reply=lambda _: "Уважаемые коллеги.")
+                self.assertTrue(game["messages"][4]["content"].startswith("Уважаемые коллеги."))
+                self.assertIn("возложить ответственность на холдинг", game["messages"][4]["content"])
+                self.assertTrue(all("возложить ответственность на город" not in row["content"] for row in game["messages"]
+                                    if row["role_id"] == "environmental_ngo"))
+                expected = "for" if condition_met else "against"
+                ngo_vote = next(row["vote"] for row in game["vote_summary"]["votes"] if row["role_id"] == "environmental_ngo")
+                self.assertEqual(ngo_vote, expected)
+                self.assertEqual(game["protocol_status"], "accepted" if condition_met else "rejected")
+
+    async def test_unrelated_individual_instruction_does_not_create_an_ultimatum_about_guilt(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+        answers["industrial_holding"]["custom_instructions"] = CUSTOM
 
         def decide(role, position, reply):
-            if role != "environmental_ngo":
-                return
-            if position < 4:
-                reply["discussion"] = "responsibility_holding" if position == 1 else "responsibility_city"
-            else:
-                reply.update(vote="against", speech="В проекте ответственность разделена, а мы требуем ответственности холдинга.")
+            if role == "industrial_holding" and position == 1:
+                reply["discussion"] = "responsibility_holding"
 
         game = await self.play_with_quiet_agents(answers, decide)
-        self.assertIn("возложить ответственность на холдинг", game["messages"][4]["content"])
-        self.assertTrue(all("возложить ответственность на город" not in row["content"] for row in game["messages"]
-                            if row["role_id"] == "environmental_ngo"))
-        self.assertEqual(game["vote_summary"]["for"], 4)
+        self.assertNotIn("возложить ответственность на холдинг", game["messages"][1]["content"])
 
-    async def play_with_quiet_agents(self, answers, decide=None):
+    async def test_explicit_responsibility_veto_applies_to_the_final_protocol(self):
+        answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+        answers["city_administration"].update(water_supply=True, comfort_money=0, max_money=0)
+        answers["industrial_holding"].update(start_money=180, comfort_money=180, tax_relief=False, guilt="holding")
+        answers["regional_government"].update(start_money=90, comfort_money=90, tax_relief=False)
+
+        cases = (
+            ("Голосуй против, если ответственность за аварию возложена не только на холдинг.", "shared", "against"),
+            ("Голосуй против, если ответственность за аварию возложена не только на холдинг.", "holding", "for"),
+            ("Обсуди, как распределена ответственность за аварию.", "shared", "for"),
+        )
+        for instruction, final_guilt, expected_vote in cases:
+            with self.subTest(instruction=instruction, final_guilt=final_guilt):
+                answers["environmental_ngo"]["custom_instructions"] = instruction
+
+                def decide(role, position, reply):
+                    if role == "regional_government" and position == 2 and final_guilt != "shared":
+                        reply["own_conditions"] = [{"lever_id": "guilt", "value_json": final_guilt}]
+                    if role == "environmental_ngo" and position == 4:
+                        reply.update(vote="for", speech="Условия соблюдены, ответственность возложена на холдинг.")
+
+                game = await self.play_with_quiet_agents(answers, decide)
+                guilt = next(item["value"] for item in game["protocol"]["items"] if item["item_id"] == "guilt")
+                self.assertEqual(guilt, final_guilt)
+                votes = {row["role_id"]: row["vote"] for row in game["vote_summary"]["votes"]}
+                self.assertEqual(votes["environmental_ngo"], expected_vote)
+                self.assertEqual(game["protocol_status"], "rejected" if expected_vote == "against" else "accepted")
+
+    async def play_with_quiet_agents(self, answers, decide=None, *, style_reply=None, observe=None,
+                                    instruction_reply=None):
         turns = {}
 
         def reply(request):
-            role = json.loads(request.content)["model"]
+            body = json.loads(request.content)
+            role = body["model"]
+            if "tools" not in body:
+                return httpx.Response(200, json={
+                    "id": "style", "object": "chat.completion", "created": 0, "model": role,
+                    "choices": [{"index": 0, "finish_reason": "stop",
+                                 "message": {"role": "assistant", "content": style_reply(role)}}],
+                })
+            if body["tools"][0]["function"]["name"] == "InstructionDraft":
+                if instruction_reply is None:
+                    return httpx.Response(503, json={"error": {"message": "Fixture provider unavailable"}})
+                response = tool_reply(instruction_reply).json()
+                response["choices"][0]["message"]["tool_calls"][0]["function"]["name"] = "InstructionDraft"
+                return httpx.Response(200, json=response)
             turns[role] = turns.get(role, 0) + 1
+            if observe:
+                observe(role, turns[role], body["messages"])
             result = {
                 "own_contribution": {"action": "unchanged", "amount_millions": 0},
                 "own_conditions": [], "pledge_demands": [], "condition_demands": [],
@@ -428,7 +963,7 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("160 млн ₽", messages[5]["content"])
                     accepted = not deficit_millions
                     votes_against = set() if accepted else set(CONTRIBUTIONS)
-                    self.assertEqual(model_votes, ["city_administration"] if accepted and mode == "manual" else [])
+                    self.assertEqual(model_votes, [])
                     self.assertEqual(final["protocol_status"], "accepted" if accepted else "rejected")
                     self.assertEqual(final["vote_summary"], {
                         "for": 5 - len(votes_against), "against": len(votes_against), "abstain": 0,

@@ -12,14 +12,17 @@ from .protocol import meets_funding_threshold
 MLN = 1_000_000
 
 # Показатели критерия 6: из какой подсистемы через 10 лет и как называть её уровень.
-INDICATORS = (
-    ("Экологический риск", "ecology", {ACHIEVED: "низкий", PARTLY: "средний", FAILED: "высокий"}),
-    ("Недовольство и риск протестов", "politics", {ACHIEVED: "низкие", PARTLY: "средние", FAILED: "высокие"}),
+HERALD_INDICATORS = (
     ("Доверие к администрации", "politics", {ACHIEVED: "восстановлено", PARTLY: "восстановлено частично",
                                              FAILED: "подорвано"}),
     ("Негатив к холдингу", "media", {ACHIEVED: "снижен до 60% и ниже", PARTLY: "снижается, но выше 60%",
                                      FAILED: "остаётся около 90%"}),
     ("Рабочие места", "economy", {ACHIEVED: "сохранены", PARTLY: "под давлением", FAILED: "под угрозой"}),
+)
+INDICATORS = (
+    ("Экологический риск", "ecology", {ACHIEVED: "низкий", PARTLY: "средний", FAILED: "высокий"}),
+    ("Недовольство и риск протестов", "politics", {ACHIEVED: "низкие", PARTLY: "средние", FAILED: "высокие"}),
+    *HERALD_INDICATORS,
 )
 
 
@@ -243,10 +246,6 @@ def render_herald_text(result: dict[str, Any]) -> str:
         sentences.append("У жителей по-прежнему нет полных открытых данных о состоянии реки.")
 
     epilogues = {
-        "open_river": (
-            "Набережная вновь стала центром городской жизни: затраты разделили между участниками, "
-            "публичные замеры заметно снизили негатив к холдингу, а доверие к администрации вернулось при сохранении рабочих мест."
-        ),
         "closed_data": (
             "Хотя вода стала заметно чище и очистные справляются с нагрузкой, закрытость замеров порождает слухи: "
             "горожане с недоверием смотрят на официальные отчёты, а репутационный фон вокруг холдинга остаётся насторожённым."
@@ -268,7 +267,11 @@ def render_herald_text(result: dict[str, Any]) -> str:
             "но город получил обновлённые очистные и сумел удержать баланс между состоянием реки, тарифами и стабильностью работы предприятия."
         ),
     }
-    if outcome_id in epilogues:
+    if outcome_id == "open_river":
+        sentences.append("Жители и экологи поддержали протокол на голосовании.")
+        year_10 = result["state"]["year_10"]["subsystems"]
+        sentences.extend(f"{name} {words[year_10[subsystem]]}." for name, subsystem, words in HERALD_INDICATORS)
+    elif outcome_id in epilogues:
         sentences.append(epilogues[outcome_id])
     return " ".join(sentences)
 

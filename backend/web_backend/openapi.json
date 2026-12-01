@@ -361,6 +361,23 @@
               ],
               "title": "Idempotency-Key"
             }
+          },
+          {
+            "name": "X-Settings-Revision",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Settings-Revision"
+            }
           }
         ],
         "responses": {
@@ -1796,6 +1813,61 @@
         ],
         "title": "InstructionAccepted"
       },
+      "InstructionPreview": {
+        "properties": {
+          "tone": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "coarse",
+                  "formal",
+                  "direct",
+                  "casual",
+                  "playful"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tone"
+          },
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address"
+          },
+          "requirements": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Requirements"
+          },
+          "unrecognized": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unrecognized"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tone",
+          "address",
+          "requirements",
+          "unrecognized"
+        ],
+        "title": "InstructionPreview"
+      },
       "ManualSettings": {
         "properties": {
           "mode": {
@@ -2536,6 +2608,16 @@
               }
             ],
             "title": "Answers"
+          },
+          "instruction_preview": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InstructionPreview"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "spent_on_conditions_rub": {
             "type": "integer",

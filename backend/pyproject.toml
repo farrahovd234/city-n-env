@@ -19,3 +19,8 @@ dependencies = [
 gigachat = [
     "gpt2giga==0.3.2",
 ]
+
+[dependency-groups]
+qa = [
+    "playwright==1.65.2",
+]

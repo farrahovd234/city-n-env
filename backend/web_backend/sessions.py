@@ -15,7 +15,9 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from consequences_model.catalog import MODEL_VERSION
+from negotiation_game.dialogue import RESPONSIBILITY_POSITIONS
 from negotiation_game.engine import NegotiationEngine
+from negotiation_game.voice import saved_instructions
 
 from .game_contract import (SPEECH_PHASES, default_settings, make_protocol, projection, questionnaire_levers,
                             scenario_contract, votes)
@@ -96,6 +98,11 @@ class GameSession:
 
     def public(self):
         state = self.state
+        settings = state["settings"]
+        if any("instruction_resolution" in role for role in settings["roles"]):
+            public_roles = [{key: value for key, value in role.items() if key != "instruction_resolution"}
+                            for role in settings["roles"]]
+            state = {**state, "settings": {**settings, "roles": public_roles}}
         actions = []
         if state["status"] == "draft":
             if "questionnaires" in state["scenario"]:
@@ -126,7 +133,23 @@ class GameSession:
 
     def vote_objections(self, role_id, state):
         role = next(role for role in self.state["settings"]["roles"] if role["role_id"] == role_id)
-        return vote_objections(role_id, role["answers"], state)
+        objections = vote_objections(role_id, role["answers"], state)
+        instructions = saved_instructions(role)
+        for target, minimum in instructions.pledges.items():
+            name = state["player_ids"].get(target)
+            player = state["players"].get(name)
+            if player and (player["contribution"] or 0) < minimum * MILLION <= player["max_budget"]:
+                objections.append(f"взнос стороны «{name}» ниже требуемых {minimum} млн ₽")
+        allowed_guilt = instructions.allowed_guilt
+        if allowed_guilt is not None and state["levers"]["guilt"] not in allowed_guilt:
+            if len(allowed_guilt) == 1:
+                requirement = RESPONSIBILITY_POSITIONS[allowed_guilt[0]]
+                objections.append(f"для нашей поддержки нужно {requirement}")
+            else:
+                objections.append("распределение ответственности расходится с условием нашей анкеты")
+        if instructions.refuse:
+            objections.append("в анкете указано голосовать против")
+        return objections
 
     def save(self):
         self.store.save(self.record)

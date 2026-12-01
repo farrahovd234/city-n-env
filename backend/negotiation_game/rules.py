@@ -94,6 +94,8 @@ def prepare_player_turn(answer: PlayerTurn, speaker: str, state: dict,
         rubles = value * 1_000_000.0
         if not math.isfinite(rubles):
             raise ValueError("Сумма слишком велика")
+        if has_questionnaires:
+            rubles = round(rubles, 2)
         budget = state["players"][player].get("max_budget")
         if budget is not None and rubles > budget:
             raise ValueError(f"Взнос {player} превышает бюджет")

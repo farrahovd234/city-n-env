@@ -14,14 +14,20 @@ from langchain_core.exceptions import OutputParserException
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from .bargaining import NegotiatedMove, advance_negotiation, compatible_funding_plan
-from .dialogue import condition_requests, discussion_options, funding_hint, render_discussion, requested_conditions
+from .bargaining import (
+    CONFIRM_FUNDING_OFFER, NegotiatedMove, add_pledge_requirements, advance_negotiation, compatible_funding_plan,
+    conditional_funding_offer, confirm_funding_offer, priority_request,
+)
+from .dialogue import (
+    condition_requests, discussion_options, funding_hint, render_discussion, requested_conditions,
+)
 from .schemas import (
-    PlayerTurn, player_turn_tool_schema,
+    Demand, PlayerTurn, player_turn_tool_schema,
     normalize_player_turn, player_turn_examples, public_speech, speech_key,
 )
 from .rules import prepare_player_turn, is_owner, project_funding, questionnaire_game
 from .run_store import RunStore
+from .voice import saved_instructions, style_speech, tone_reaction
 from .report import (
     exact_money,
     format_money,
@@ -248,14 +254,35 @@ class NegotiationEngine:
         voting_choices = "for/against/abstain" if allow_abstain else "for/against"
         speaker = current["name"]
         role_id = current["profile"]["id"]
-        answers = self._questionnaire_answers(role_id) if questionnaire_speech else {}
-        history = [row for row in getattr(self, "_live_history", []) if row["command"]] if questionnaire_speech else []
+        questionnaire_role = self._questionnaire_role(role_id) if not allow_abstain else {"role_id": role_id}
+        answers = questionnaire_role.get("answers") or {}
+        instructions = answers.get("custom_instructions", "")
+        delivery = saved_instructions(questionnaire_role)
+        history = ([row for row in getattr(self, "_live_history", []) if row["command"]]
+                   if not voting and (questionnaire_speech or session is not None) else [])
         questionnaire_session = questionnaire_speech and session is not None and session.uses_questionnaires
         objections = session.vote_objections(role_id, state) if questionnaire_session else []
         role_answers = ({item["role_id"]: item["answers"] for item in self.initial_roles}
                         if questionnaire_session else {})
-        options = (discussion_options(role_id, speaker, answers, state, history, phase, total_cost, objections)
+        options = (discussion_options(role_id, speaker, answers, state, history, phase, total_cost, objections,
+                                      delivery=delivery)
                    if questionnaire_speech else {})
+        last_offer = next((row["action"]["funding_offer"] for row in reversed(history)
+                           if "funding_offer" in row["action"]), None)
+        plan = offer = None
+        if questionnaire_session and phase != "Вступление":
+            plan = compatible_funding_plan(state, role_answers, total_cost, session.vote_objections)
+            if last_offer or (plan is None and state["players"][speaker]["max_budget"]):
+                offer = conditional_funding_offer(state, role_answers, levers_config, total_cost, session.vote_objections)
+                if offer:
+                    pledge, conditions = offer.changes_for(state, speaker)
+                    draft = {**state, "levers": {**state["levers"], **conditions}}
+                    preserves_position = not set(session.vote_objections(role_id, draft)) - set(objections)
+                    if (pledge is not None or conditions) and preserves_position:
+                        options[CONFIRM_FUNDING_OFFER] = (
+                            "Подтвердить свою часть варианта. Оставь own_contribution без изменений и списки пустыми. "
+                            "Игра сама запишет твою часть и ответит на входящий запрос, если она его выполняет."
+                        )
         llm = current["llm"]
         timeout = float(getattr(self, "request_timeout_seconds", 60))
         # ChatOpenAI уже содержит созданные SDK-клиенты. Одного model_copy с
@@ -324,7 +351,7 @@ class NegotiationEngine:
         rules = str(getattr(self, "rules_prompt", "") or "").strip()
         role = (
             f"Ты представляешь сторону «{current['name']}».\n"
-            f"РОЛЬ И СТРАТЕГИЯ:\n{current['prompt']}\n\n"
+            f"РОЛЬ И СТРАТЕГИЯ:\n{delivery.strategy(current['prompt'], instructions)}\n\n"
             "Используй сведения о сценарии и ограничения своей роли для принятия решений. "
             "Числа и лимиты бери из текущего состояния игры; справочные примеры не создают обязательств.\n"
         )
@@ -343,11 +370,41 @@ class NegotiationEngine:
                      "ID и имена роли в начале реплики убери.\n")
         request = [SystemMessage(content=role + "\n" + contract), *messages]
         proposed_conditions = requested_conditions(role_id, answers, state, demand_owners, speaker) if questionnaire_speech else []
+        incoming = priority_request(state, speaker) if questionnaire_speech and phase != "Вступление" else None
+        reaction = tone_reaction(history, speaker, incoming)
+        if reaction and not questionnaire_speech:
+            request.append(SystemMessage(content="Продолжи разговор по существу конкретного вопроса. "
+                                                 "Сохраняй деловой ответ, даже если в журнале есть личный выпад."))
         if questionnaire_speech:
-            plan = (compatible_funding_plan(state, role_answers, total_cost, session.vote_objections)
-                    if questionnaire_session and phase != "Вступление" else None)
+            pledge_requirements = []
+            for target, minimum in delivery.pledges.items():
+                player = state["players"].get(state["player_ids"].get(target))
+                if target != role_id and player and (player["contribution"] or 0) < minimum * 1_000_000 <= player["max_budget"]:
+                    pledge_requirements.append(Demand(target=target, demand_type="pledge", lever_id=None, value=minimum,
+                                                      text="Требование по анкете", counter_to=None))
+            respond_first = ""
+            if incoming:
+                subject = (exact_money(incoming["value"]) if incoming["demand_type"] == "pledge"
+                           else json.dumps(incoming["value"], ensure_ascii=False))
+                regular_turn = "Если выбираешь обычный ход, сначала ответь" if CONFIRM_FUNDING_OFFER in options else "Сначала ответь"
+                respond_first = (
+                    f"{regular_turn} на требование {incoming['id']} стороны «{incoming['from']}»: "
+                    f"{incoming['title']} — {subject}. Используй responses: accept с явным обязательством, "
+                    "reject при отказе или counter со встречным требованием к автору.\n"
+                )
+            if pledge_requirements:
+                respond_first += "Подтверждённые денежные требования по анкете: " + json.dumps([
+                    {"target": requirement.target, "amount_millions": requirement.value, "counter_to": ""}
+                    for requirement in pledge_requirements
+                ], ensure_ascii=False) + "\n"
+            offer_prompt = offer.describe() + "\n" if offer else ""
+            if CONFIRM_FUNDING_OFFER in options:
+                offer_prompt += (
+                    f"Твоя часть пакета — {offer.describe_part(state, speaker)}. Весь вариант укладывается в потолки и "
+                    "проверенные условия анкет. Готовность обсуждать пакет допускается до подтверждения остальных частей.\n"
+                )
             request.append(HumanMessage(content=(
-                funding_hint(state, speaker, role_id, answers, total_cost, (plan or {}).get(speaker))
+                offer_prompt + respond_first + funding_hint(state, speaker, role_id, answers, total_cost, (plan or {}).get(speaker))
                 + condition_requests(proposed_conditions)
                 + ("\nЕсли индивидуальная инструкция ставит поддержку протокола в зависимость от ответственности "
                    "за аварию, в первом доступном ходе выбери подходящий код responsibility из вариантов ниже. "
@@ -355,12 +412,17 @@ class NegotiationEngine:
                    if any(key.startswith("responsibility_") for key in options) else "")
                 + "\nВыбери один новый аргумент в discussion. Пиши только его код.\n"
                 + "\n".join(f"{key}: {argument}" for key, argument in options.items())
+                + (f"\nЕсли готов предложить свою часть пакета, сейчас выбери discussion={CONFIRM_FUNDING_OFFER} "
+                   "и оставь списки действий, включая responses, пустыми. При несогласии выбери обычный ход."
+                   if CONFIRM_FUNDING_OFFER in options else "")
             )))
         wrapped = {**current, "llm": structured}
+        refusal = None
         for attempt in range(2):
             result = await self._invoke_model(wrapped, phase, turn, request)
             arguments = None
             selected = None
+            recovered = False
             try:
                 arguments = self._player_turn_arguments(result)
                 self._debug_calls[-1].update(raw_arguments=copy.deepcopy(arguments), normalization=[])
@@ -375,6 +437,13 @@ class NegotiationEngine:
                     normalized["speech"] = public_speech(normalized["speech"], current["name"])
                 self._debug_calls[-1].update(normalized_arguments=copy.deepcopy(normalized), normalization=changes)
                 answer = PlayerTurn.model_validate(normalized)
+                if questionnaire_speech and incoming:
+                    incoming_id = incoming["id"]
+                    refusal = next((response for response in answer.responses
+                                    if response.demand_id == incoming_id and response.decision == "reject"), refusal)
+                    # Сохраняем отказ, пока в исправленном ходе нет ответа на это требование.
+                    if refusal and not any(response.demand_id == incoming_id for response in answer.responses):
+                        answer = answer.model_copy(update={"responses": [*answer.responses, refusal]})
                 if voting and not allow_abstain and answer.vote == "abstain":
                     raise ValueError("Допустимый голос: for или against.")
                 candidate, action = prepare_player_turn(
@@ -384,6 +453,12 @@ class NegotiationEngine:
                     conflicts = set(session.vote_objections(role_id, condition_draft)) - set(objections)
                     if conflicts:
                         raise ValueError("Поправка нарушает условия анкеты роли. " + ", ".join(sorted(conflicts)))
+                if (phase == "Последний раунд" and attempt == 0 and CONFIRM_FUNDING_OFFER in options
+                        and selected != CONFIRM_FUNDING_OFFER and answer.own_contribution_millions is None
+                        and not (answer.own_levers or answer.demands or answer.responses or answer.withdrawn_demands)):
+                    if await self._confirm_open_offer({**current, "llm": llm}, turn, state, levers_config,
+                                                      total_cost, offer_prompt, delivery.strategy(current["prompt"], instructions)):
+                        selected = CONFIRM_FUNDING_OFFER
             except (ValidationError, ValueError, OutputParserException) as exc:
                 self._debug_calls[-1]["validation_error"] = str(exc)
                 errors = (exc.errors(include_url=False, include_context=False, include_input=False)
@@ -410,43 +485,70 @@ class NegotiationEngine:
                         + ("На голосовании меняются только speech и vote.\n" if voting else "Вне голосования vote=none.\n")
                         + examples)))
                     continue
-                if questionnaire_speech:
-                    speech, topic = render_discussion(selected, options, "", history)
-                    if not speech:
-                        speech = self._fallback_question(current, phase, history)
-                    answer = PlayerTurn(speech=speech, vote=None, own_contribution_millions=None,
-                                        own_levers={}, demands=[], responses=[], withdrawn_demands=[], addressed_to=None)
-                    _, action = prepare_player_turn(answer, current["name"], state, levers_config, total_cost)
-                    action.update(status="position_preserved", discussion=topic)
-                    return answer, action
-                return None, {"type": "VOTE" if voting else "SKIPPED",
-                              "vote": None, "status": "invalid_response", "applied": [],
-                              "message": "Ход пропущен: корректный ответ не получен.",
-                              "comment": "Корректный голос не получен.", "target": None}
+                if not questionnaire_speech:
+                    return None, {"type": "VOTE" if voting else "SKIPPED",
+                                  "vote": None, "status": "invalid_response", "applied": [],
+                                  "message": "Ход пропущен: корректный ответ не получен.",
+                                  "comment": "Корректный голос не получен.", "target": None}
+                recovered = True
+                selected = f"reply_{incoming['id']}" if incoming else None
+                if phase == "Последний раунд" and not refusal and CONFIRM_FUNDING_OFFER in options:
+                    if await self._confirm_open_offer({**current, "llm": llm}, turn, state, levers_config,
+                                                      total_cost, offer_prompt, delivery.strategy(current["prompt"], instructions)):
+                        selected = CONFIRM_FUNDING_OFFER
+                answer = PlayerTurn(speech="Обсудим условия проекта.", vote=None, own_contribution_millions=None,
+                                    own_levers={}, demands=[], responses=[refusal] if refusal else [],
+                                    withdrawn_demands=[], addressed_to=None)
+                candidate, action = prepare_player_turn(answer, speaker, state, levers_config, total_cost)
             if questionnaire_speech:
                 comment = ""
-                if questionnaire_session:
+                own_confirmation = None
+                if offer and selected == CONFIRM_FUNDING_OFFER and selected in options:
+                    own_confirmation = confirm_funding_offer(
+                        offer, answer, role_id=role_id, before=state, levers=levers_config,
+                        cost=total_cost, objections=session.vote_objections,
+                    )
+                    if own_confirmation:
+                        answer, candidate, action = own_confirmation.answer, own_confirmation.state, own_confirmation.action
+                if offer and not own_confirmation and candidate != state:
+                    offer = conditional_funding_offer(candidate, role_answers, levers_config, total_cost,
+                                                      session.vote_objections)
+                if questionnaire_session and (not recovered or incoming):
+                    before_advance = candidate
                     advanced = advance_negotiation(
                         NegotiatedMove(answer, candidate, action), phase=phase, role_id=role_id,
                         roles=role_answers,
                         before=state, levers=levers_config, cost=total_cost,
-                        objections=session.vote_objections, requests=proposed_conditions,
+                        objections=session.vote_objections, requests=() if recovered else proposed_conditions,
+                        offer=offer, confirmed_offer=bool(own_confirmation),
                     )
                     answer, candidate, action, comment = advanced.answer, advanced.state, advanced.action, advanced.comment
-                decision = render_turn_decision(action["applied"], state)
+                    if offer and not own_confirmation and candidate != before_advance:
+                        offer = conditional_funding_offer(candidate, role_answers, levers_config, total_cost,
+                                                          session.vote_objections)
+                with_requirements = add_pledge_requirements(
+                    NegotiatedMove(answer, candidate, action, comment), pledge_requirements,
+                    speaker=speaker, before=state, levers=levers_config, cost=total_cost,
+                )
+                answer, candidate, action = with_requirements.answer, with_requirements.state, with_requirements.action
+                ordered = sorted(action["applied"], key=lambda item: item["kind"] != "DEMAND_RESPONSE")
+                decision = render_turn_decision(ordered, state)
                 objections = session.vote_objections(role_id, candidate) if questionnaire_session else []
-                current_options = discussion_options(role_id, speaker, answers, candidate, history, phase, total_cost, objections)
+                current_options = discussion_options(role_id, speaker, answers, candidate, history, phase, total_cost,
+                                                     objections, delivery=delivery)
                 eligible = {key: text for key, text in current_options.items() if key in options}
+                opening_pledge = eligible.pop("opening_pledge", None)
+                if opening_pledge and not any(item["kind"] == "PLEDGE" for item in action["applied"]):
+                    decision = f"{opening_pledge} {decision}".strip()
                 if decision:
-                    # Не повторяем вступительный взнос рядом с только что изменённым.
-                    eligible.pop("opening_pledge", None)
                     covered = {item.get("lever_id") for item in action["applied"]}
                     for lever, topic in {"water_supply": "missing_water", "plant_mode": "production_limit",
                                          "tax_relief": "tax_relief"}.items():
                         if lever in covered:
                             eligible.pop(topic, None)
                 if comment:
-                    decision = f"{decision} {comment}"
+                    parts = (comment, decision) if incoming and not answer.responses else (decision, comment)
+                    decision = " ".join(part for part in parts if part)
                 if decision and (comment or any(item["kind"] == "DEMAND_RESPONSE" for item in action["applied"])):
                     eligible = ({selected: eligible[selected]} if isinstance(selected, str) and selected in eligible
                                 and selected.startswith("responsibility_") else {})
@@ -459,15 +561,96 @@ class NegotiationEngine:
                     speech = self._fallback_question(current, phase, history)
                     if decision:
                         speech = f"{decision} {speech}"
+                if (role_id == "industrial_holding" and answers.get("tax_relief") and not candidate["levers"]["tax_relief"]
+                        and any(item["kind"] == "PLEDGE" and item["contribution"] > answers["comfort_money"] * 1_000_000
+                                and item["contribution"] != state["players"][speaker]["contribution"]
+                                for item in action["applied"])):
+                    speech += " Сумма указана в проекте. На голосовании поддержим его при налоговой льготе."
+                if offer:
+                    final_terms = {key for key in offer.conditions if not candidate["levers"][key]}
+                    previous_terms = {key for key in (last_offer or {}).get("conditions", {})
+                                      if not candidate["levers"][key]}
+                    if not last_offer or last_offer["contributions"] != offer.contributions or final_terms != previous_terms:
+                        speech += " " + offer.describe()
+                        action["funding_offer"] = {"contributions": offer.contributions, "conditions": offer.conditions}
+                if reaction:
+                    speech = f"{reaction} {speech}"
+                if delivery.tone and not recovered:
+                    speech = await self._style_turn({**current, "llm": llm}, turn, speech, delivery.tone, history,
+                                                    address=delivery.address)
+                elif delivery.tone or delivery.address:
+                    previous = [row["command"] for row in history]
+                    speech = style_speech(speech, delivery.tone, None, previous, address=delivery.address)
                 answer = answer.model_copy(update={"speech": speech})
                 action.update(message=speech, discussion=topic)
+                if recovered:
+                    action["status"] = "questionnaire_response" if action["applied"] else "position_preserved"
+            elif reaction:
+                speech = f"{reaction} {answer.speech}"
+                answer = answer.model_copy(update={"speech": speech})
+                action["message"] = speech
             state.clear()
             state.update(candidate)
             return answer, action
 
-    def _questionnaire_answers(self, role_id):
-        return next((role.get("answers") or {} for role in getattr(self, "initial_roles", [])
-                     if role["role_id"] == role_id), {})
+    async def _confirm_open_offer(self, current, turn, state, levers, total_cost, offer_context, strategy):
+        keep_position = "keep_funding_position"
+        schema = {"name": "PlayerTurn", "description": "Решение по своей части предложенного пакета",
+                  "parameters": {"type": "object", "properties": {"discussion": {"type": "string",
+                                  "enum": [CONFIRM_FUNDING_OFFER, keep_position]}},
+                                 "required": ["discussion"], "additionalProperties": False}}
+        speaker = current["name"]
+        messages = [
+            SystemMessage(content=f"Ты представляешь «{speaker}». Реши, готова ли твоя сторона записать свою часть "
+                          "общего предложения в проект. Верни только PlayerTurn с полем discussion. "
+                          f"Согласие — {CONFIRM_FUNDING_OFFER}. Сохранение позиции — {keep_position}."),
+            HumanMessage(content=f"{strategy}\n\n{render_draft_treaty(state, levers, total_cost)}\n\n"
+                         f"{offer_context}Стороны подтверждают свои части по очереди. Остальные обязательства "
+                         "и итоговое голосование оцениваются отдельно."),
+        ]
+        try:
+            wrapped = {**current, "llm": current["llm"].with_structured_output(
+                schema, method="function_calling", include_raw=True)}
+            async with asyncio.timeout(15):
+                result = await self._invoke_model(wrapped, "Последний раунд", turn, messages)
+            payload = dict(self._player_turn_arguments(result))
+            self._debug_calls[-1]["raw_arguments"] = copy.deepcopy(payload)
+            if payload.pop("discussion", None) != CONFIRM_FUNDING_OFFER:
+                return False
+            if not payload:
+                return True
+            normalized, _ = normalize_player_turn(payload, state["player_ids"], [], levers, decision_only=True)
+            answer = PlayerTurn.model_validate(normalized)
+            return (answer.own_contribution_millions is None and answer.vote is None
+                    and not (answer.own_levers or answer.responses or answer.demands or answer.withdrawn_demands))
+        except Exception:
+            # При сбое необязательного уточнения используем уже проверенный первый ход.
+            return False
+
+    async def _style_turn(self, current, turn, speech, tone, history, *, address=None):
+        previous = [row["command"] for row in history]
+        labels = {"coarse": "резко, с ненаправленным ни на кого матом", "formal": "официально и уважительно",
+                  "direct": "жёстко и прямо", "casual": "разговорно и непринуждённо",
+                  "playful": "кокетливо, с лёгким флиртом и театральной игривостью"}
+        request = [
+            SystemMessage(content="Дай одну короткую вводную реплику на русском, не более девяти слов. "
+                          "Передай заданный тон. Без имён, чисел, фактов, обещаний и оскорблений собеседников. "
+                          "Ответь только вводной репликой, не повторяй её основную часть."),
+            HumanMessage(content=f"Тон: {labels[tone]}. Сторона: {current['name']}. Основная часть: {speech}"),
+        ]
+        phrase = None
+        try:
+            async with asyncio.timeout(15):
+                response = await self._invoke_model(current, "Оформление реплики", turn, request)
+                phrase = response.content
+        except Exception:
+            # Оформление не должно останавливать уже проверенный игровой ход.
+            pass
+        return style_speech(speech, tone, phrase, previous, address=address)
+
+    def _questionnaire_role(self, role_id):
+        return next((role for role in getattr(self, "initial_roles", [])
+                     if role["role_id"] == role_id), {"role_id": role_id})
 
     @staticmethod
     def _fallback_question(current, phase, history):
@@ -1197,25 +1380,14 @@ class NegotiationEngine:
 
             fixed_vote = None
             if questionnaire_vote:
-                role_id = current["profile"]["id"]
-                answers = self._questionnaire_answers(role_id)
-                objections = session.vote_objections(role_id, state)
+                objections = session.vote_objections(current["profile"]["id"], state)
                 if not budget_closed:
                     objections.insert(0, f"до полной сметы не хватает {exact_money(deficit)}")
                 if objections:
                     reasons = ". ".join((reason[:1].upper() + reason[1:]).rstrip(".") for reason in objections)
                     fixed_vote = ("against", f"Голосую против. {reasons}.")
-                elif not answers.get("custom_instructions"):
-                    fixed_vote = ("for", "Поддерживаю протокол. Смета собрана, обязательные условия нашей анкеты соблюдены.")
                 else:
-                    prompt += (
-                        "\n\nПолная смета собрана, проверяемые красные линии твоей анкеты соблюдены. "
-                        "Оцени индивидуальную инструкцию. Для голоса против назови её конкретное требование "
-                        "и фактическое значение в проекте. Формулировки анкеты «не требовать» обозначают "
-                        "отсутствие требования."
-                    )
-                    if role_id == "city_residents" and answers.get("protest_moratorium") is False:
-                        prompt += " Жители сохраняют право на протесты и иски, если в проекте нет моратория."
+                    fixed_vote = ("for", "Поддерживаю протокол. Смета собрана, обязательные условия нашей анкеты соблюдены.")
             answer, action = await self._structured_turn(
                 current, "Голосование", turn_counter,
                 [SystemMessage(content=system_message), HumanMessage(content=prompt)],
