@@ -57,6 +57,85 @@ class InteractiveAPITests(unittest.IsolatedAsyncioTestCase):
     async def test_unanimous_vote_applies_protocol(self):
         await self.play(accepted=True, result_failure=False)
 
+    async def test_public_scenario_matches_the_draft_bargaining_limit(self):
+        scenario = (await self.api.get("/api/v1/scenario")).raise_for_status().json()
+        draft = (await self.post("")).raise_for_status().json()
+        self.assertEqual(scenario["max_bargaining_turns"], 5)
+        self.assertEqual(draft["scenario"]["max_bargaining_turns"], 5)
+
+    async def test_two_first_tabs_keep_access_to_both_drafts(self):
+        # Both tabs send their first request before either receives an owner cookie.
+        requests = [self.api.build_request("POST", "/api/v1/games",
+                                           headers={"Idempotency-Key": uuid4().hex}) for _ in range(2)]
+        created = [(await self.api.send(request)).raise_for_status() for request in requests]
+        self.assertNotEqual(created[0].json()["game_id"], created[1].json()["game_id"])
+        for draft in created:
+            restored = await self.api.get(draft.headers["Location"])
+            self.assertEqual(restored.raise_for_status().json()["game_id"], draft.json()["game_id"])
+
+    async def test_addressed_role_recognizes_a_personal_attack_and_answers_the_issue(self):
+        def reply(_request):
+            return tool_reply({"speech": "Готовы обсуждать график подвоза питьевой воды.",
+                               "own_contribution": {"action": "unchanged", "amount_millions": 0},
+                               "own_conditions": [], "pledge_demands": [], "condition_demands": [],
+                               "responses": [], "withdrawn_demands": [], "addressed_to": "city_administration", "vote": "none"})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as provider:
+            self.ai = partial(fixture_model, provider)
+            for addressee, expected in (
+                ("Промкомплекс", "Давайте без личных выпадов. Готовы обсуждать график подвоза питьевой воды."),
+                ("Регион", "Готовы обсуждать график подвоза питьевой воды."),
+            ):
+                with self.subTest(addressee=addressee):
+                    draft = (await self.post("")).raise_for_status().json()
+                    self.path = "/" + draft["game_id"]
+                    roles = draft["settings"]["roles"]
+                    for role in roles:
+                        role.pop("spent_on_conditions_rub")
+                        role["control_mode"] = "ai" if role["role_id"] == "industrial_holding" else "human"
+                    (await self.api.put(f"/api/v1/games{self.path}/settings", json={"roles": roles})).raise_for_status()
+                    (await self.post(self.path + "/start")).raise_for_status()
+                    human = await self.wait_for(lambda view: view["pending_input"])
+                    (await self.post(self.path + f"/inputs/{human['pending_input']['input_id']}", {
+                        "type": "speech", "content": f"{addressee}, вы — сучки. Когда начнётся подвоз питьевой воды?",
+                    })).raise_for_status()
+                    result = await self.wait_for(lambda view: len(view["messages"]) >= 2)
+                    self.assertEqual(result["messages"][1]["content"], expected)
+                    (await self.post(self.path + "/cancel")).raise_for_status()
+
+    async def test_start_requires_the_saved_settings_revision_when_requested(self):
+        created = (await self.post("")).json()
+        path = f"/api/v1/games/{created['game_id']}"
+        roles = [{**role, "control_mode": "human"} for role in created["settings"]["roles"]]
+        for role in roles:
+            role.pop("spent_on_conditions_rub")
+        first = (await self.api.put(path + "/settings", json={"roles": roles})).raise_for_status().json()
+        roles[0]["strategy"] = "Изменённая анкета"
+        second = (await self.api.put(path + "/settings", json={"roles": roles})).raise_for_status().json()
+
+        request = {"Idempotency-Key": uuid4().hex, "X-Settings-Revision": str(first["last_event_id"])}
+        stale = await self.api.post(path + "/start", headers=request)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.json()["code"], "SETTINGS_CHANGED")
+        self.assertEqual((await self.api.get(path)).json()["status"], "draft")
+
+        request["X-Settings-Revision"] = str(second["last_event_id"])
+        started = (await self.api.post(path + "/start", headers=request)).raise_for_status().json()
+        self.assertEqual(started["settings"]["roles"][0]["strategy"], "Изменённая анкета")
+        self.assertEqual((await self.api.post(path + "/start", headers=request)).json(), started)
+
+        self.path = "/" + created["game_id"]
+        await self.wait_for(lambda view: view["pending_input"])
+        late_start = {"Idempotency-Key": uuid4().hex, "X-Settings-Revision": str(first["last_event_id"])}
+        stale = await self.api.post(path + "/start", headers=late_start)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.json()["code"], "SETTINGS_CHANGED")
+
+        current_start = {**request, "Idempotency-Key": uuid4().hex}
+        current = (await self.api.post(path + "/start", headers=current_start)).raise_for_status().json()
+        self.assertEqual(current, await self.snapshot())
+        self.assertEqual((await self.api.post(path + "/start", headers=request)).json(), started)
+
     async def test_ai_instruction_reaches_next_speech_and_pause_waits_for_it(self):
         started, finish = asyncio.Event(), asyncio.Event()
         observed = []
@@ -201,7 +280,7 @@ class InteractiveAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(final["vote_summary"]["for"], 5 if accepted else 4)
         self.assertEqual(final["result"]["basis"], "accepted_protocol" if accepted else "no_agreement")
         self.assertEqual(final["result"]["outcome_title"], "Недострой" if accepted else "Каждый сам за себя")
-        self.assertEqual(final["result"]["model_version"], 3)
+        self.assertEqual(final["result"]["model_version"], 4)
         self.assertEqual(final["result"]["financial_load"][0]["committed_rub"], 50_000_000)
         self.assertEqual(final["result"]["executed_rub"], 30_000_000 if accepted else 0)
         self.assertEqual(len(final["result"]["indicators"]), 5)
@@ -223,7 +302,7 @@ class InteractiveAPITests(unittest.IsolatedAsyncioTestCase):
         stored = SessionStore(self.runs).get(final["game_id"])
         self.assertEqual(stored["snapshot"]["result"], final["result"])
         if not accepted:
-            stored["snapshot"]["result"].update(model_version=2, herald_text="Прежний формат газеты.")
+            stored["snapshot"]["result"].update(model_version=3, herald_text="Прежний формат газеты.")
             SessionStore(self.runs).save(stored)
             restored = await self.snapshot()
             self.assertEqual(restored["result"], final["result"])
@@ -233,7 +312,7 @@ class InteractiveAPITests(unittest.IsolatedAsyncioTestCase):
             with self.assertLogs("web_backend.sessions", level="WARNING"):
                 fallback = await self.snapshot()
             self.assertEqual(fallback["result"]["herald_text"], "Прежний формат газеты.")
-            self.assertEqual(fallback["result"]["model_version"], 2)
+            self.assertEqual(fallback["result"]["model_version"], 3)
         stored["snapshot"]["expires_at"] = now().isoformat()
         SessionStore(self.runs).save(stored)
         self.assertEqual((await self.api.get(f"/api/v1/games{self.path}")).status_code, 404)

@@ -29,7 +29,8 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        provider = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.MockTransport(self.reply)))
+        self.provider_handler = self.reply
+        provider = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.MockTransport(self.provider_reply)))
         app = create_app(runs_dir=Path(directory.name), images=False, embedding_base_url="",
                          model_factory=partial(fixture_model, provider), game_options={"request_timeout_seconds": 6})
         self.transport = httpx.ASGITransport(app=app)
@@ -55,6 +56,9 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     def key():
         return {"Idempotency-Key": uuid4().hex}
+
+    async def provider_reply(self, request):
+        return await self.provider_handler(request)
 
     async def reply(self, request):
         body = json.loads(request.content)
@@ -119,6 +123,33 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
             body["complete_from_journal"] = True
         return await (client or self.api).post(self.path + "/analysis", json=body)
 
+    async def test_parallel_analyses_share_gateway_without_spending_provider_time_in_queue(self):
+        await self.complete_game()
+        busy = False
+        limited = 0
+
+        async def single_request_provider(request):
+            nonlocal busy, limited
+            if busy:
+                limited += 1
+                return httpx.Response(429, json={"error": {"message": "Concurrent request limit"}})
+            busy = True
+            try:
+                target = json.loads(json.loads(request.content)["messages"][-1]["content"])["target_move_id"]
+                if target in {"1", "6"}:
+                    await asyncio.sleep(1.2)
+                return await self.reply(request)
+            finally:
+                busy = False
+
+        self.provider_handler = single_request_provider
+        results = await asyncio.gather(self.analyze(), self.analyze(message_ids=["1"]))
+        self.assertEqual(limited, 0)
+        for result, count in zip(results, (3, 1)):
+            report = result.raise_for_status().json()
+            self.assertEqual(report["missing_message_ids"], [])
+            self.assertEqual(len(report["findings"]), count)
+
     async def test_completed_game_analysis_cites_actual_messages_and_strategy(self):
         completed = await self.complete_game()
         response = await self.analyze()
@@ -146,8 +177,7 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
         completed = await self.complete_game()
         residents = "city_residents"
         moves = [message["message_id"] for message in completed["messages"] if message["role_id"] == residents]
-        broken = {"move_id": moves[1], "reply_id": "", "observation": "Предложено внести 90 млн ₽.",
-                  "verdict": "keep", "next_reply": "", "strategy_excerpt": "", "suggested_strategy": ""}
+        broken = {"move_id": moves[1], "observation": "Предложено внести 90 млн ₽.", "verdict": "keep"}
         self.replies_by_move[moves[1]] = [broken, broken]
         with self.assertLogs("web_backend.analysis_api", level="WARNING"):
             response = await self.analyze(role_id=residents)
@@ -166,11 +196,51 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
 
     async def test_retry_uses_verified_second_answer_for_same_move(self):
         await self.complete_game()
-        self.replies_by_move["1"] = [dict(self.model_reply, move_id="99"), self.model_reply]
+        retry = {"move_id": "1", "observation": "Город назвал свой взнос.",
+                 "verdict": "keep", "next_reply": ""}
+        self.replies_by_move["1"] = [dict(self.model_reply, move_id="99"), retry]
         answer = await self.analyze(message_ids=["1"])
         self.assertEqual(answer.status_code, 200, answer.text)
-        self.assertEqual(answer.json()["references"][0], {"message_id": "1", "quote": MOVE_TEXT})
+        self.assertEqual(answer.json()["references"], [{"message_id": "1", "quote": MOVE_TEXT}])
         self.assertEqual([payload["target_move_id"] for payload in self.provider_payloads], ["1", "1"])
+
+    async def test_retry_grounds_assessment_in_target_without_strategy_or_journal_context(self):
+        await self.complete_game()
+        observation = "Город назвал свой взнос и обозначил, с чего начать обсуждение."
+
+        async def contaminated_by_context(request):
+            payload = json.loads(json.loads(request.content)["messages"][-1]["content"])
+            if payload.get("target_move") == MOVE_TEXT and not ({"strategy", "budget_rub", "messages"} & payload.keys()):
+                candidate = {"move_id": "1", "observation": observation, "verdict": "keep"}
+            else:
+                candidate = dict(self.model_reply, reply_id="", verdict="keep", next_reply="",
+                                 observation="Город назвал взнос в 30 млн ₽ и предложил льготу в 2%.")
+            self.replies_by_move["1"] = [candidate]
+            return await self.reply(request)
+
+        self.provider_handler = contaminated_by_context
+        response = await self.analyze(message_ids=["1"], complete_from_journal=True)
+        result = response.raise_for_status().json()
+        finding, = result["findings"]
+        self.assertEqual(finding["observation"], observation)
+        self.assertEqual(finding["references"], [{"message_id": "1", "quote": MOVE_TEXT}])
+        self.assertEqual(result["missing_message_ids"], [])
+        self.assertEqual(len(self.provider_payloads), 2)
+
+    async def test_retry_keeps_grounded_observation_if_no_safe_replacement_is_available(self):
+        await self.complete_game()
+        self.replies_by_move["1"] = [dict(self.model_reply, next_reply="Готовы вложить 30 млрд ₽."),
+                                     {"move_id": "1", "observation": "Город предложил 90 млн ₽.",
+                                      "verdict": "keep"}]
+        response = await self.analyze(message_ids=["1"], complete_from_journal=True)
+        result = response.raise_for_status().json()
+        finding, = result["findings"]
+        self.assertEqual(finding["observation"], OBSERVATION)
+        self.assertEqual(finding["verdict"], "improve")
+        self.assertEqual(finding["next_reply"], "")
+        self.assertEqual([reference["message_id"] for reference in finding["references"]], ["1", "2"])
+        self.assertEqual(result["missing_message_ids"], [])
+        self.assertEqual(len(self.provider_payloads), 2)
 
     async def test_final_retry_can_review_a_copied_speech_from_the_journal(self):
         copied = ("Заморозить тарифы и разделить ответственность — это основа доверия. "
@@ -183,6 +253,7 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["missing_message_ids"], [])
         finding, = response.json()["findings"]
+        self.assertIn("Наблюдение по журналу. Оценка модели недоступна.", finding["observation"])
         self.assertIn("дословно повторяет", finding["observation"])
         self.assertEqual([reference["message_id"] for reference in finding["references"]], ["15", "1"])
         self.assertEqual([data["target_move_id"] for data in self.provider_payloads], ["15"])
@@ -218,10 +289,11 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unavailable_or_invalid_move_is_reported_as_missing(self):
         await self.complete_game()
-        for model_reply in (None, dict(self.model_reply, reply_id="6"), dict(self.model_reply, next_reply=""),
-                            dict(self.model_reply, next_reply="Готовы вложить 30 млрд ₽.")):
-            with self.subTest(model_reply=model_reply):
-                self.replies_by_move["1"] = [model_reply, model_reply]
+        bad_vote = {"move_id": "1", "observation": "Протокол был принят.", "verdict": "keep"}
+        for attempts in ([None], [dict(self.model_reply, reply_id="6"), dict(bad_vote, move_id="99")],
+                         [bad_vote, bad_vote]):
+            with self.subTest(attempts=attempts):
+                self.replies_by_move["1"] = attempts
                 with self.assertLogs("web_backend.analysis_api", level="WARNING"):
                     response = await self.analyze(message_ids=["1"])
                 self.assertEqual(response.status_code, 200, response.text)

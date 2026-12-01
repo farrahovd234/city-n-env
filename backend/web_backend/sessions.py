@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import closing
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -15,7 +16,9 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from consequences_model.catalog import MODEL_VERSION
+from negotiation_game.dialogue import RESPONSIBILITY_POSITIONS
 from negotiation_game.engine import NegotiationEngine
+from negotiation_game.voice import saved_instructions
 
 from .game_contract import (SPEECH_PHASES, default_settings, make_protocol, projection, questionnaire_levers,
                             scenario_contract, votes)
@@ -42,6 +45,7 @@ class SessionStore:
     def __init__(self, runs: Path):
         runs.mkdir(parents=True, exist_ok=True)
         self.path = runs / "sessions.sqlite3"
+        self._pending_failures = {}
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, expires_at TEXT, data TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value BLOB)")
@@ -52,17 +56,43 @@ class SessionStore:
         # First-create retry works even if the Set-Cookie response was lost.
         return hmac.new(self.secret, key.encode(), hashlib.sha256).hexdigest()
 
-    def save(self, record):
+    def save(self, record, *, defer_failure=False):
         snapshot = record["snapshot"]
-        with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?)",
-                       (snapshot["game_id"], snapshot["expires_at"], json.dumps(record, ensure_ascii=False)))
+        game_id, expires_at = snapshot["game_id"], snapshot["expires_at"]
+        data = json.dumps(record, ensure_ascii=False)
+        try:
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.execute("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?)", (game_id, expires_at, data))
+        except sqlite3.Error as exc:
+            if not defer_failure:
+                raise
+            cutoff = now().isoformat()
+            self._pending_failures = {key: entry for key, entry in self._pending_failures.items() if entry[0] > cutoff}
+            self._pending_failures[game_id] = (expires_at, data)
+            logger.error("Статус сбоя партии %s не записан: %s", game_id, type(exc).__name__)
+        else:
+            self._pending_failures.pop(game_id, None)
+        return data
 
     def get(self, game_id):
+        cutoff = now().isoformat()
+        pending = self._pending_failures.get(game_id)
+        if pending is not None:
+            expires_at, data = pending
+            if expires_at > cutoff:
+                return json.loads(data)
+            del self._pending_failures[game_id]
         with closing(sqlite3.connect(self.path)) as db:
             row = db.execute("SELECT data FROM sessions WHERE id = ? AND expires_at > ?",
-                             (game_id, now().isoformat())).fetchone()
+                             (game_id, cutoff)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def flush_failure(self, record):
+        if record["snapshot"]["game_id"] in self._pending_failures:
+            try:
+                self.save(record)
+            except sqlite3.Error:
+                pass  # The failed status remains visible while writes are unavailable.
 
     def recover(self):
         with closing(sqlite3.connect(self.path)) as db, db:
@@ -76,6 +106,7 @@ class GameSession:
         self.store = store
         self.record = record
         self.state = record["snapshot"]
+        self._saved_data = None
         self.images = images
         self.changed = asyncio.Event()
         self.in_step = False
@@ -96,6 +127,11 @@ class GameSession:
 
     def public(self):
         state = self.state
+        settings = state["settings"]
+        if any("instruction_resolution" in role for role in settings["roles"]):
+            public_roles = [{key: value for key, value in role.items() if key != "instruction_resolution"}
+                            for role in settings["roles"]]
+            state = {**state, "settings": {**settings, "roles": public_roles}}
         actions = []
         if state["status"] == "draft":
             if "questionnaires" in state["scenario"]:
@@ -126,10 +162,26 @@ class GameSession:
 
     def vote_objections(self, role_id, state):
         role = next(role for role in self.state["settings"]["roles"] if role["role_id"] == role_id)
-        return vote_objections(role_id, role["answers"], state)
+        objections = vote_objections(role_id, role["answers"], state)
+        instructions = saved_instructions(role)
+        for target, minimum in instructions.pledges.items():
+            name = state["player_ids"].get(target)
+            player = state["players"].get(name)
+            if player and (player["contribution"] or 0) < minimum * MILLION <= player["max_budget"]:
+                objections.append(f"взнос стороны «{name}» ниже требуемых {minimum} млн ₽")
+        allowed_guilt = instructions.allowed_guilt
+        if allowed_guilt is not None and state["levers"]["guilt"] not in allowed_guilt:
+            if len(allowed_guilt) == 1:
+                requirement = RESPONSIBILITY_POSITIONS[allowed_guilt[0]]
+                objections.append(f"для нашей поддержки нужно {requirement}")
+            else:
+                objections.append("распределение ответственности расходится с условием нашей анкеты")
+        if instructions.refuse:
+            objections.append("в анкете указано голосовать против")
+        return objections
 
     def save(self):
-        self.store.save(self.record)
+        self._saved_data = self.store.save(self.record)
 
     def emit(self, kind, payload=None):
         self.state["last_event_id"] += 1
@@ -153,10 +205,16 @@ class GameSession:
             if entry["fingerprint"] != fingerprint:
                 raise error(409, "IDEMPOTENCY_CONFLICT", "Для другой команды нужен новый ключ.")
             return entry["response"]
-        response = apply()
-        # Copy snapshot data before the engine can mutate it again.
-        self.record["commands"][key] = {"fingerprint": fingerprint, "response": json.loads(json.dumps(response))}
-        self.save()
+        previous, previous_reply = deepcopy(self.record), self.reply
+        try:
+            response = apply()
+            # Copy snapshot data before the engine can mutate it again.
+            self.record["commands"][key] = {"fingerprint": fingerprint, "response": deepcopy(response)}
+            self.save()
+        except Exception:
+            self.record, self.reply = previous, previous_reply
+            self.state = previous["snapshot"]
+            raise
         self.changed.set()
         return response
 
@@ -240,11 +298,20 @@ class GameSession:
         return "\n".join(f"{item['label']}: {item['final_value']}"
                          for item in self.state["forecast"]["indicators"])
 
-    def fail(self, code, text):
+    def fail(self, code=None, text=None):
+        # A failed write may have changed the in-memory phase, votes, or event cursor.
+        if self._saved_data is not None:
+            self.record = json.loads(self._saved_data)
+            self.state = self.record["snapshot"]
+        if code is None:
+            if self.record.get("result_input"):
+                code, text = "RESULT_FAILED", "Не удалось рассчитать последствия. Повторите расчёт."
+            else:
+                code, text = "GAME_FAILED", "Не удалось завершить игру."
         self.state.update(status="failed", error={"code": code, "message": text},
                           pending_input=None, current_role_id=None, pause_state="none")
         self.emit("game.failed")
-        self.save()
+        self.store.save(self.record, defer_failure=True)
 
     def _final_projection(self):
         raw = self.record["result_input"]

@@ -1990,6 +1990,74 @@ input[type="checkbox"] {
   line-height: 22px;
 }
 
+.settings-review-dialog {
+  --dialog-padding: clamp(16px, 4vw, 24px);
+  width: min(530px, calc(100% - 32px));
+  max-height: calc(100% - 24px);
+  padding: var(--dialog-padding);
+}
+
+.settings-review-dialog form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 28px - 2 * var(--dialog-padding));
+}
+
+.settings-review-dialog header,
+.settings-review-dialog .dialog-actions {
+  flex-shrink: 0;
+}
+
+.settings-review-dialog h2 {
+  font-size: clamp(20px, 5vw, var(--text-heading));
+}
+
+.settings-conflicts-list,
+.instruction-preview-list {
+  display: grid;
+  gap: 8px;
+  overflow-y: auto;
+  scrollbar-color: #b8b8b8 transparent;
+  margin-top: 16px;
+  padding-inline: 20px 8px;
+  font-size: var(--text-body);
+  line-height: 22px;
+}
+
+.instruction-preview-list {
+  list-style: none;
+  padding-inline: 0 8px;
+}
+
+.instruction-preview-list > li {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.instruction-preview-list h3 {
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.instruction-preview-details {
+  display: grid;
+  grid-template-columns: minmax(0, 9.5em) minmax(0, 1fr);
+  gap: 4px 12px;
+}
+
+.instruction-preview-details dt {
+  color: var(--muted);
+}
+
+.instruction-preview-details dd {
+  margin: 0;
+}
+
+.instruction-preview-details ul {
+  list-style: none;
+}
+
 .dialog-actions {
   display: flex;
   flex-wrap: wrap;

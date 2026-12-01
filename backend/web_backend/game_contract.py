@@ -12,6 +12,7 @@ from negotiation_game.rules import is_owner
 from .questionnaires import MILLION, QUESTIONNAIRES, build_strategy, questionnaire_answers
 from .results import ROLE_BY_NAME, VOTES, illustration
 from .scenario import ROLES, public_scenario
+from .instruction_setup import InstructionPreview
 
 
 class RequestBody(BaseModel):
@@ -148,6 +149,7 @@ class Scenario(BaseModel):
 class SavedRoleSettings(RoleSettings):
     strategy: str | None = None
     answers: dict[str, Answer] | None = Field(default=None, exclude_if=lambda value: value is None)
+    instruction_preview: InstructionPreview | None = Field(default=None, exclude_if=lambda value: value is None)
     spent_on_conditions_rub: int
 
 
@@ -310,7 +312,7 @@ def settings_schema() -> dict:
 
 def scenario_contract() -> dict:
     return {**public_scenario(), "version": "1", "role_order": [role["player_id"] for role in ROLES],
-            "max_bargaining_turns": len(ROLES), "role_settings_schema": settings_schema(),
+            "role_settings_schema": settings_schema(),
             "max_dialogue_messages": MAX_DIALOGUE_MESSAGES, "questionnaires": QUESTIONNAIRES}
 
 

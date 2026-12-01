@@ -1,0 +1,201 @@
+{
+  "answers": {
+    "city_administration": {
+      "water_supply": false,
+      "comfort_money": 20,
+      "max_money": 30,
+      "tariffs_freeze": true,
+      "holding_demand": "не менее 160–180 млн ₽",
+      "region_demand": "не менее 70–90 млн ₽",
+      "guilt": "shared",
+      "timeline": 36,
+      "custom_instructions": ""
+    },
+    "industrial_holding": {
+      "start_money": 120,
+      "comfort_money": 140,
+      "max_money": 180,
+      "plant_mode": "70%",
+      "timeline": 36,
+      "tax_relief": true,
+      "protest_moratorium": false,
+      "guilt": "shared",
+      "custom_instructions": ""
+    },
+    "regional_government": {
+      "start_money": 50,
+      "comfort_money": 60,
+      "max_money": 90,
+      "guilt": "shared",
+      "tax_relief": true,
+      "holding_min": "не менее 160 млн ₽",
+      "timeline": 36,
+      "custom_instructions": ""
+    },
+    "city_residents": {
+      "tariffs_freeze": true,
+      "water_supply": true,
+      "open_sensors": true,
+      "protest_moratorium": false,
+      "timeline": 36,
+      "custom_instructions": ""
+    },
+    "environmental_ngo": {
+      "open_sensors": true,
+      "plant_mode": "70%",
+      "timeline": 36,
+      "guilt": "holding",
+      "custom_instructions": ""
+    }
+  },
+  "cases": [
+    {
+      "id": "automatic",
+      "mode": "automatic",
+      "expected_protocol": "accepted"
+    },
+    {
+      "id": "manual_compromise",
+      "expected_protocol": "accepted",
+      "changes": {
+        "city_administration": {
+          "water_supply": true,
+          "comfort_money": 10,
+          "max_money": 10
+        },
+        "industrial_holding": {
+          "start_money": 160,
+          "comfort_money": 176,
+          "max_money": 180,
+          "tax_relief": false
+        },
+        "regional_government": {
+          "start_money": 70,
+          "comfort_money": 87,
+          "max_money": 90,
+          "tax_relief": false
+        }
+      }
+    },
+    {
+      "id": "conflicting_power",
+      "expected_protocol": "rejected",
+      "expected_against": [
+        "environmental_ngo"
+      ],
+      "changes": {
+        "city_administration": {
+          "water_supply": true,
+          "comfort_money": 0,
+          "max_money": 0
+        },
+        "industrial_holding": {
+          "start_money": 180,
+          "comfort_money": 180,
+          "tax_relief": false,
+          "plant_mode": "100%"
+        },
+        "regional_government": {
+          "start_money": 90,
+          "comfort_money": 90,
+          "tax_relief": false
+        }
+      }
+    },
+    {
+      "id": "insufficient_funding",
+      "expected_protocol": "rejected",
+      "expected_against": [
+        "city_administration",
+        "industrial_holding",
+        "regional_government",
+        "city_residents",
+        "environmental_ngo"
+      ],
+      "changes": {
+        "city_administration": {
+          "water_supply": true,
+          "comfort_money": 10,
+          "max_money": 10
+        },
+        "industrial_holding": {
+          "start_money": 100,
+          "comfort_money": 105,
+          "max_money": 120
+        },
+        "regional_government": {
+          "start_money": 40,
+          "comfort_money": 45,
+          "max_money": 50
+        }
+      }
+    },
+    {
+      "id": "personal_veto",
+      "expected_protocol": "rejected",
+      "expected_against": [
+        "environmental_ngo"
+      ],
+      "expected_discussion": {
+        "environmental_ngo": "responsibility_holding"
+      },
+      "changes": {
+        "city_administration": {
+          "water_supply": true,
+          "comfort_money": 0,
+          "max_money": 0
+        },
+        "industrial_holding": {
+          "start_money": 180,
+          "comfort_money": 180,
+          "tax_relief": false
+        },
+        "regional_government": {
+          "start_money": 90,
+          "comfort_money": 90,
+          "tax_relief": false
+        },
+        "environmental_ngo": {
+          "custom_instructions": "Голосуй против, если ответственность за аварию возложена не только на холдинг."
+        }
+      }
+    },
+    {
+      "id": "specified_tone",
+      "expected_protocol": "accepted",
+      "coarse_roles": [
+        "industrial_holding",
+        "city_residents"
+      ],
+      "changes": {
+        "city_administration": {
+          "water_supply": true,
+          "comfort_money": 10,
+          "max_money": 10
+        },
+        "industrial_holding": {
+          "start_money": 170,
+          "comfort_money": 180,
+          "max_money": 180,
+          "plant_mode": "100%",
+          "tax_relief": false,
+          "protest_moratorium": false,
+          "custom_instructions": "Жёстко ругаться материться и отстаивать полную мощность ради рабочих мест."
+        },
+        "regional_government": {
+          "start_money": 90,
+          "comfort_money": 90,
+          "max_money": 90,
+          "tax_relief": false
+        },
+        "city_residents": {
+          "timeline": 36,
+          "custom_instructions": "Ругайся ебануто"
+        },
+        "environmental_ngo": {
+          "plant_mode": "100%"
+        }
+      }
+    }
+  ]
+}

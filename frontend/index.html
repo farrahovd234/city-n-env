@@ -98,7 +98,6 @@
         <div class="screen-view" data-screen-view="settings" hidden>
           <div class="setup-status-bar" id="setup-card" hidden>
             <p id="setup-mode" class="setup-status" role="status" hidden></p>
-            <p id="setup-auto-error" class="notice notice-error" role="alert" hidden></p>
           </div>
           <p id="settings-error" class="notice notice-error" role="alert" hidden></p>
           <form id="role-settings" class="questionnaire" novalidate></form>
@@ -262,6 +261,34 @@
       </aside>
     </main>
   </div>
+
+  <dialog class="app-dialog settings-review-dialog" id="settings-conflicts-dialog" aria-labelledby="settings-conflicts-title" aria-describedby="settings-conflicts-copy">
+    <form method="dialog">
+      <header>
+        <h2 id="settings-conflicts-title" tabindex="-1" autofocus>Условия анкет несовместимы</h2>
+        <p id="settings-conflicts-copy">При этих ответах единогласное принятие протокола невозможно. Можно изменить ответы или разыграть этот сценарий.</p>
+      </header>
+      <ul id="settings-conflicts-list" class="settings-conflicts-list"></ul>
+      <div class="dialog-actions">
+        <button type="submit" class="dialog-btn dialog-btn-primary" value="cancel">К анкетам</button>
+        <button type="submit" class="dialog-btn" value="confirm">Начать с этими условиями</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="app-dialog settings-review-dialog" id="instruction-preview-dialog" aria-labelledby="instruction-preview-title" aria-describedby="instruction-preview-copy">
+    <form method="dialog">
+      <header>
+        <h2 id="instruction-preview-title" tabindex="-1" autofocus>Как игра поняла инструкции</h2>
+        <p id="instruction-preview-copy">Проверьте манеру речи и условия ролей. Для неясных фрагментов действуют обычные настройки роли.</p>
+      </header>
+      <ul id="instruction-preview-list" class="instruction-preview-list"></ul>
+      <div class="dialog-actions">
+        <button type="submit" class="dialog-btn" value="cancel">К анкетам</button>
+        <button type="submit" class="dialog-btn dialog-btn-primary" value="confirm">Начать партию</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog class="app-dialog" id="auto-settings-dialog" aria-labelledby="auto-dialog-title" aria-describedby="auto-dialog-copy">
     <form method="dialog">

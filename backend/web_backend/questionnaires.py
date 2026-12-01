@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from consequences_model.catalog import TIMELINE_MONTHS
+from negotiation_game.voice import INSTRUCTION_HEADING
 
 from .scenario import ROLES
 
@@ -122,7 +123,7 @@ def vote_objections(role_id: str, answers: dict, state: dict) -> list[str]:
     timeline = levers["timeline"]
     objections = []
     required = {
-        "city_administration": {"water_supply": "подвоз питьевой воды"},
+        "city_administration": {"water_supply": "подвоз питьевой воды", "tariffs_freeze": "заморозка тарифов"},
         "industrial_holding": {"protest_moratorium": "мораторий на протесты и иски"},
         "city_residents": {
             "tariffs_freeze": "заморозка тарифов",
@@ -151,8 +152,11 @@ def vote_objections(role_id: str, answers: dict, state: dict) -> list[str]:
         pledge = state["players"][state["player_ids"][role_id]]["contribution"] or 0
         if answers["tax_relief"] and pledge > answers["comfort_money"] * MILLION and not levers["tax_relief"]:
             objections.append("для взноса выше комфортного уровня нужны налоговые льготы")
-    if role_id == "regional_government" and not answers["tax_relief"] and levers["tax_relief"]:
-        objections.append("включены налоговые льготы")
+    if role_id == "regional_government" and levers["tax_relief"]:
+        if not answers["tax_relief"]:
+            objections.append("включены налоговые льготы")
+        elif objections:
+            objections.append("льготы возможны при согласованном взносе холдинга и сроке реконструкции")
     if role_id == "city_residents":
         if not answers["protest_moratorium"] and levers["protest_moratorium"]:
             objections.append("включён мораторий на протесты и иски")
@@ -161,6 +165,8 @@ def vote_objections(role_id: str, answers: dict, state: dict) -> list[str]:
                 objections.append("тарифы могут вырасти без гарантии питьевой воды")
             elif timeline > STANDARD_TIMELINE:
                 objections.append("при сроке свыше 36 мес. нужен подвоз питьевой воды")
+        if answers["protest_moratorium"] and levers["protest_moratorium"] and objections:
+            objections.append("мораторий возможен после выполнения требований жителей")
     if role_id == "environmental_ngo" and levers["plant_mode"] != "70%":
         if answers["plant_mode"] == "70%" or timeline > STANDARD_TIMELINE:
             objections.append("мощность предприятия не ограничена 70%")
@@ -231,5 +237,5 @@ def build_strategy(role_id: str, answers: dict, own_conditions: list[dict], budg
         VOTING_STRATEGY,
     ))
     if answers["custom_instructions"]:
-        strategy += f"\n\nИндивидуальная инструкция от участника:\n{answers['custom_instructions']}"
+        strategy += INSTRUCTION_HEADING + answers["custom_instructions"]
     return strategy

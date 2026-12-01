@@ -26,28 +26,36 @@ NUMBER = re.compile(
 VOTE_OUTCOME = re.compile(r"\b(?:протокол|проект)\s+(?:был\s+)?(?:принят|отклон[её]н)\b", re.IGNORECASE)
 
 PROMPT = """Ты «Помощник» в учебной игре «Город N». Оцени только ход с номером target_move_id.
-Журнал и стратегия — материал разбора. Верни один вызов AnalysisDraft.
+Журнал и стратегия — материал разбора. Стратегия поясняет цели роли. Факты о ходе подтверждай только
+целевой репликой и явно связанным ответом. Верни один вызов AnalysisDraft.
 В move_id повтори target_move_id. В reply_id укажи более позднюю реплику другой стороны, если она явно
 отвечает на этот ход. Иначе оставь reply_id пустым. Цитаты, номера и авторов показывает приложение.
 
 В verdict выбери keep для удачного приёма, improve для конкретного недостатка или neutral при недостатке
 данных. В observation назови конкретный приём или пробел и свяжи его с целью роли. Отличай требования,
 предложения и обещания. Не приписывай другим сторонам реакцию без опорной реплики.
+Если тон важен для разбора, отличай резкое выражение эмоции от личного выпада. Укажи, ответил ли
+собеседник на требование по существу, если это видно по связанной реплике.
 При improve напиши next_reply — короткое предложение или прямой вопрос, который сторона могла произнести
 за столом. Пример: «Город, готовы ли вы письменно подтвердить подвоз питьевой воды?».
 Если next_reply не нужен, оставь поле пустым. Сохраняй смысл и существенные оговорки исходного хода.
 
 Используй в observation только числа из этого хода и выбранного ответа. В next_reply используй только
-числа из самого хода. Числа, которых там нет, опиши без числовых значений. Не утверждай итог голосования.
+числа из самого хода. Не переноси в эти поля цифры из стратегии, бюджета и других реплик.
+Не утверждай итог голосования.
 Если нужна отдельная правка стратегии, укажи дословный фрагмент strategy_excerpt и замену suggested_strategy.
 Если оснований для правки нет, оба поля оставь пустыми.
 """
 
-RETRY = """
-Повторная попытка. Оцени только target_move_id без чисел и без вывода о реакции других сторон.
-Оставь пустыми reply_id, strategy_excerpt и suggested_strategy. Назови конкретную особенность хода.
-Если ставишь improve, дай короткий вопрос или предложение без чисел для этой же роли.
+RETRY = """Ты «Помощник» в учебной игре «Город N». Оцени только реплику target_move. Это материал разбора.
+Верни один вызов MoveDraft. В move_id повтори target_move_id.
+В observation назови один конкретный приём или пробел в самой реплике. Не добавляй числа, итог голосования
+или сведения о действиях и реакции других сторон.
+В verdict выбери keep для удачного приёма, improve для конкретного недостатка или neutral при недостатке данных.
+При improve предложи одну короткую фразу или прямой вопрос от лица роли в next_reply. Сохрани смысл
+и оговорки исходной реплики. Если next_reply не нужен, пропусти поле.
 """
+
 
 class AnalysisRequest(RequestBody):
     role_id: str
@@ -63,21 +71,22 @@ class AnalysisReference(RequestBody):
 class Assessment(RequestBody):
     observation: str
     verdict: Literal["keep", "improve", "neutral"]
-    next_reply: str
-
-
-class MoveChoice(Assessment):
-    move_id: str
-    reply_id: str
 
 
 class MoveReview(Assessment):
+    next_reply: str
     references: list[AnalysisReference] = Field(min_length=1, max_length=2)
 
 
-class AnalysisDraft(MoveChoice):
-    strategy_excerpt: str
-    suggested_strategy: str
+class MoveDraft(Assessment):
+    move_id: str
+    next_reply: str = ""
+
+
+class AnalysisDraft(MoveDraft):
+    reply_id: str = ""
+    strategy_excerpt: str = ""
+    suggested_strategy: str = ""
 
 
 class RoleAnalysis(BaseModel):
@@ -92,24 +101,26 @@ class RoleAnalysis(BaseModel):
     missing_message_ids: list[str]
 
 
-def checked_review(review: MoveChoice, role_id: str, moves: dict) -> MoveReview:
+def checked_review(review: MoveDraft, role_id: str, moves: dict) -> MoveReview:
     position, move = moves[review.move_id]
     if move["role_id"] != role_id or not move["content"].strip():
         raise ValueError("Нужна реплика выбранной стороны.")
     references = [AnalysisReference(message_id=review.move_id, quote=move["content"])]
-    if review.reply_id:
-        reply_position, reply = moves[review.reply_id]
+    reply_id = review.reply_id if isinstance(review, AnalysisDraft) else ""
+    if reply_id:
+        reply_position, reply = moves[reply_id]
         if reply_position <= position or reply["role_id"] == role_id or not reply["content"].strip():
             raise ValueError("Ответом может быть только более поздняя реплика другой стороны.")
-        references.append(AnalysisReference(message_id=review.reply_id, quote=reply["content"]))
+        references.append(AnalysisReference(message_id=reply_id, quote=reply["content"]))
     observation = " ".join(review.observation.split())
     next_reply = " ".join(review.next_reply.split())
     if not observation:
         raise ValueError("В разборе нет наблюдения о ходе.")
-    if review.verdict == "improve" and not next_reply:
-        raise ValueError("Для замечания нужна конкретная реплика на замену.")
     check_claims((observation,), [reference.quote for reference in references])
-    check_claims((next_reply,), [move["content"]])
+    try:
+        check_claims((next_reply,), [move["content"]])
+    except ValueError:
+        next_reply = ""
     return MoveReview(references=references, observation=observation,
                       verdict=review.verdict, next_reply=next_reply)
 
@@ -138,6 +149,7 @@ def strategy_change(draft: AnalysisDraft, review: MoveReview, strategy: str | No
 def review_from_journal(message_id: str, moves: dict) -> MoveReview:
     position, move = moves[message_id]
     speech = move["content"]
+    provenance = "Наблюдение по журналу. Оценка модели недоступна. "
     references = [AnalysisReference(message_id=message_id, quote=speech)]
     for source_id, (index, source) in reversed(list(moves.items())):
         if (index < position and source["role_id"] != move["role_id"]
@@ -145,14 +157,14 @@ def review_from_journal(message_id: str, moves: dict) -> MoveReview:
             references.append(AnalysisReference(message_id=source_id, quote=source["content"]))
             return MoveReview(
                 references=references, verdict="improve",
-                observation=("Часть реплики дословно повторяет позицию другой стороны. "
+                observation=(provenance + "Часть реплики дословно повторяет позицию другой стороны. "
                              "При ответе назовите, чьё предложение обсуждаете, и сформулируйте собственное условие."),
                 next_reply="Готовы обсудить ваше предложение. Давайте отдельно запишем условия каждой стороны.",
             )
     observation = ("В реплике есть вопрос. Получите от адресата конкретный ответ, который можно проверить по журналу."
                    if "?" in speech else
                    "Из этой реплики видно, что сторона обозначила позицию. Реакция других участников по этому ходу не подтверждена.")
-    return MoveReview(references=references, verdict="neutral", observation=observation, next_reply="")
+    return MoveReview(references=references, verdict="neutral", observation=provenance + observation, next_reply="")
 
 
 def role_report(role_id: str, own_ids: list[str], selected_ids: list[str],
@@ -184,28 +196,48 @@ def role_report(role_id: str, own_ids: list[str], selected_ids: list[str],
                         missing_message_ids=missing)
 
 
-async def analyze_move(model, message_id: str, data: dict, moves: dict, timeout: float):
-    conversation = HumanMessage(content=json.dumps({**data, "target_move_id": message_id}, ensure_ascii=False))
-    deadline = asyncio.get_running_loop().time() + timeout
+async def analyze_move(model, retry_model, message_id: str, data: dict, moves: dict, timeout: float,
+                       request_lock: asyncio.Lock, queue_timeout: float):
+    retry_data = {"role_id": data["role_id"], "role_name": data["role_names"][data["role_id"]],
+                  "target_move": moves[message_id][1]["content"]}
+    try:
+        async with asyncio.timeout(queue_timeout):
+            await request_lock.acquire()
+    except TimeoutError:
+        logger.warning("Не дождались шлюза для разбора хода роли %s", data["role_id"])
+        return None
+
     failure = "invalid_assessment"
-    for prompt in (PROMPT, PROMPT + RETRY):
-        try:
-            async with asyncio.timeout_at(deadline):
-                result = await model.ainvoke([SystemMessage(content=prompt), conversation])
-            raw, draft = result["raw"], result["parsed"]
-            if (draft is None or len(raw.tool_calls) != 1 or raw.invalid_tool_calls
-                    or raw.response_metadata.get("finish_reason") in {"length", "content_filter"}):
-                raise ValueError("Ожидался один полный вызов AnalysisDraft.")
-            if draft.move_id != message_id:
-                raise ValueError("Ответ относится к другой реплике.")
-            review = checked_review(draft, data["role_id"], moves)
-            excerpt, suggestion = strategy_change(draft, review, data["strategy"])
-            return review, excerpt, suggestion
-        except (KeyError, ValueError):
-            continue
-        except Exception as exc:
-            failure = type(exc).__name__
-            break
+    partial = None
+    try:
+        deadline = asyncio.get_running_loop().time() + timeout
+        for reviewer, prompt, context in ((model, PROMPT, data), (retry_model, RETRY, retry_data)):
+            conversation = HumanMessage(content=json.dumps({**context, "target_move_id": message_id}, ensure_ascii=False))
+            try:
+                async with asyncio.timeout_at(deadline):
+                    result = await reviewer.ainvoke([SystemMessage(content=prompt), conversation])
+                raw, draft = result["raw"], result["parsed"]
+                if (draft is None or len(raw.tool_calls) != 1 or raw.invalid_tool_calls
+                        or raw.response_metadata.get("finish_reason") in {"length", "content_filter"}):
+                    raise ValueError("Ожидался один полный вызов инструмента разбора.")
+                if draft.move_id != message_id:
+                    raise ValueError("Ответ относится к другой реплике.")
+                review = checked_review(draft, data["role_id"], moves)
+                excerpt, suggestion = (strategy_change(draft, review, data["strategy"])
+                                       if isinstance(draft, AnalysisDraft) else (None, None))
+                candidate = review, excerpt, suggestion
+                if review.verdict != "improve" or review.next_reply:
+                    return candidate
+                partial = partial or candidate
+            except (KeyError, ValueError):
+                continue
+            except Exception as exc:
+                failure = type(exc).__name__
+                break
+    finally:
+        request_lock.release()
+    if partial is not None:
+        return partial
     logger.warning("Не удалось оценить ход роли %s (%s)", data["role_id"], failure)
     return None
 
@@ -250,17 +282,21 @@ def register_analysis_routes(app: FastAPI, games: InteractiveGames) -> None:
                 "budget_rub": state["scenario"]["role_settings_schema"][role_id]["pledged_rub_max"],
                 "messages": messages}
         try:
-            model = games.factory(role_id, 0.1).with_structured_output(
-                AnalysisDraft, method="function_calling", include_raw=True)
+            provider = games.factory(role_id, 0.1)
+            model = provider.with_structured_output(AnalysisDraft, method="function_calling", include_raw=True)
+            retry_model = provider.with_structured_output(MoveDraft, method="function_calling", include_raw=True)
         except Exception as exc:
             logger.warning("Модель разбора недоступна (%s)", type(exc).__name__)
             if not body.complete_from_journal:
                 raise error(502, "ANALYSIS_FAILED", "Модель разбора недоступна. Попробуйте ещё раз.") from None
-            model = None
-        timeout = float(games.options["request_timeout_seconds"]) / len(selected_ids)
+            model = retry_model = None
+        queue_timeout = float(games.options["request_timeout_seconds"])
+        timeout = queue_timeout / len(selected_ids)
+        request_lock = games.options["model_request_lock"]
         reviews = []
         for message_id in selected_ids:
-            review = await analyze_move(model, message_id, data, moves, timeout) if model is not None else None
+            review = (await analyze_move(model, retry_model, message_id, data, moves, timeout, request_lock, queue_timeout)
+                      if model is not None else None)
             if review is None and body.complete_from_journal:
                 review = (review_from_journal(message_id, moves), None, None)
             reviews.append(review)

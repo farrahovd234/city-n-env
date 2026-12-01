@@ -306,6 +306,19 @@ class ReportTests(unittest.TestCase):
         self.assertIn("мэрия частично организовала подвоз питьевой воды", result["herald_text"])
         self.assertNotIn("НКО частично запустила", result["herald_text"])
 
+    def test_open_river_newspaper_uses_the_computed_trust_reputation_and_jobs(self):
+        cases = [
+            (FAIR_SPLIT, {**REFERENCE, "guilt": "city"}, "Доверие к администрации восстановлено частично."),
+            ({ADMIN: 10 * MLN, HOLDING: 210 * MLN, REGION: 50 * MLN}, REFERENCE, "Рабочие места под давлением."),
+            ({ADMIN: 30 * MLN, HOLDING: 70 * MLN, REGION: 170 * MLN}, REFERENCE,
+             "Негатив к холдингу снижается, но выше 60%."),
+        ]
+        for split, conditions, expected in cases:
+            with self.subTest(expected=expected):
+                result = forecast(game(split, ALL_FOR, conditions))
+                self.assertEqual(result["outcome"]["id"], "open_river")
+                self.assertIn(expected, result["herald_text"])
+
     def test_newspaper_explains_a_gap_between_water_delivery_and_commissioning(self):
         split = {ADMIN: 10 * MLN, HOLDING: 120 * MLN, REGION: 90 * MLN}
         result = forecast(game(split, ALL_FOR, REFERENCE))
@@ -498,7 +511,7 @@ class ExplanationTests(unittest.TestCase):
 class CommandLineTests(unittest.TestCase):
     def run_cli(self, *args):
         return subprocess.run([sys.executable, "-m", "consequences_model", *args], cwd=ROOT,
-                              capture_output=True, text=True, check=True).stdout
+                              capture_output=True, encoding="utf-8", check=True).stdout
 
     def test_saved_game_result_prints_report(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -512,5 +525,5 @@ class CommandLineTests(unittest.TestCase):
             path.write_text(json.dumps(EVERY_OUTCOME["Открытая река"]), encoding="utf-8")
             output = json.loads(self.run_cli(str(path), "--json"))
         self.assertEqual(output["outcome"]["name"], "Открытая река")
-        self.assertEqual(output["model_version"], 3)
+        self.assertEqual(output["model_version"], 4)
         self.assertEqual(len(output["financial_load"]), 5)
