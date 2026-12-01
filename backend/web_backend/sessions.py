@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import closing
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -204,10 +205,16 @@ class GameSession:
             if entry["fingerprint"] != fingerprint:
                 raise error(409, "IDEMPOTENCY_CONFLICT", "Для другой команды нужен новый ключ.")
             return entry["response"]
-        response = apply()
-        # Copy snapshot data before the engine can mutate it again.
-        self.record["commands"][key] = {"fingerprint": fingerprint, "response": json.loads(json.dumps(response))}
-        self.save()
+        previous, previous_reply = deepcopy(self.record), self.reply
+        try:
+            response = apply()
+            # Copy snapshot data before the engine can mutate it again.
+            self.record["commands"][key] = {"fingerprint": fingerprint, "response": deepcopy(response)}
+            self.save()
+        except Exception:
+            self.record, self.reply = previous, previous_reply
+            self.state = previous["snapshot"]
+            raise
         self.changed.set()
         return response
 

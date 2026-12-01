@@ -511,7 +511,7 @@ class ExplanationTests(unittest.TestCase):
 class CommandLineTests(unittest.TestCase):
     def run_cli(self, *args):
         return subprocess.run([sys.executable, "-m", "consequences_model", *args], cwd=ROOT,
-                              capture_output=True, text=True, check=True).stdout
+                              capture_output=True, encoding="utf-8", check=True).stdout
 
     def test_saved_game_result_prints_report(self):
         with tempfile.TemporaryDirectory() as tmp:

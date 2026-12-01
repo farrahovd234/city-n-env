@@ -19,6 +19,7 @@ from .sessions import COOKIE, SESSION_TTL, GameSession, SessionStore, error, log
 
 ROOT_PATH = "/api/v1/games"
 NOT_FOUND = "Партия не найдена."
+GAME_OWNER_COOKIE = "city_n_game_owner"
 
 
 class InteractiveGames:
@@ -50,8 +51,9 @@ class InteractiveGames:
         record = self.store.get(game_id)
         if record is None:
             return None
-        owner = request.cookies.get(COOKIE, "")
-        if not hmac.compare_digest(record["owner"], sha256(owner.encode()).hexdigest()):
+        owners = (request.cookies.get(name) for name in (COOKIE, GAME_OWNER_COOKIE))
+        if not any(owner and hmac.compare_digest(record["owner"], sha256(owner.encode()).hexdigest())
+                   for owner in owners):
             raise error(404, "GAME_NOT_FOUND", NOT_FOUND)
         self.store.flush_failure(record)
         active = self.active.get(game_id)
@@ -67,17 +69,23 @@ class InteractiveGames:
 
     def create(self, request: Request, response: Response, key: str | None):
         key = require_key(key)
-        owner = request.cookies.get(COOKIE) or self.store.owner_token(key)
+        browser_owner = request.cookies.get(COOKIE)
+        owner = browser_owner or self.store.owner_token(key)
         digest = hmac.new(self.store.secret, f"{owner}:{key}".encode(), "sha256").hexdigest()
         game_id = UUID(hex=digest[:32], version=4).hex
         owner_hash = sha256(owner.encode()).hexdigest()
         existing = self.store.get(game_id)
         session = (GameSession(self.store, existing, self.images) if existing else
                    GameSession.create(self.store, owner_hash, game_id, self.images))
-        response.set_cookie(COOKIE, owner, httponly=True, samesite="lax",
-                            secure=request.url.scheme == "https" or os.getenv("CITY_N_SECURE_COOKIE") == "1",
-                            max_age=int(SESSION_TTL.total_seconds()))
-        response.headers["Location"] = f"{ROOT_PATH}/{game_id}"
+        secure = request.url.scheme == "https" or os.getenv("CITY_N_SECURE_COOKIE") == "1"
+        max_age = int(SESSION_TTL.total_seconds())
+        location = f"{ROOT_PATH}/{game_id}"
+        response.set_cookie(COOKIE, owner, httponly=True, samesite="lax", secure=secure, max_age=max_age)
+        if not browser_owner:
+            # Two first requests can set different browser owners. Each draft keeps its own cookie.
+            response.set_cookie(GAME_OWNER_COOKIE, owner, path=location, httponly=True, samesite="lax",
+                                secure=secure, max_age=max_age)
+        response.headers["Location"] = location
         response.status_code = 201
         return session.public()
 

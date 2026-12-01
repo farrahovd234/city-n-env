@@ -312,7 +312,7 @@ def settings_schema() -> dict:
 
 def scenario_contract() -> dict:
     return {**public_scenario(), "version": "1", "role_order": [role["player_id"] for role in ROLES],
-            "max_bargaining_turns": len(ROLES), "role_settings_schema": settings_schema(),
+            "role_settings_schema": settings_schema(),
             "max_dialogue_messages": MAX_DIALOGUE_MESSAGES, "questionnaires": QUESTIONNAIRES}
 
 

@@ -871,15 +871,15 @@ class NegotiationEngine:
                     vector = (await client.embeddings.create(model=config["embedding_model"], input=query)).data[0].embedding
             if len(vector) != config["dimension"]:
                 raise ValueError("Размерность запроса не совпадает с базой")
-            db = chromadb.PersistentClient(path=config["chroma_path"], settings=Settings(anonymized_telemetry=False))
-            collection = db.get_collection(config["collection_name"], embedding_function=None)
-            result = collection.query(
-                query_embeddings=[vector],
-                n_results=config["top_k"],
-                where={"$and": [{"visible_" + role: True}, {"area": {"$nin": ["shared", "role"]}},
-                                 {"search_enabled": True}]},
-                include=["documents", "metadatas", "distances"],
-            )
+            with chromadb.PersistentClient(path=config["chroma_path"], settings=Settings(anonymized_telemetry=False)) as db:
+                collection = db.get_collection(config["collection_name"], embedding_function=None)
+                result = collection.query(
+                    query_embeddings=[vector],
+                    n_results=config["top_k"],
+                    where={"$and": [{"visible_" + role: True}, {"area": {"$nin": ["shared", "role"]}},
+                                     {"search_enabled": True}]},
+                    include=["documents", "metadatas", "distances"],
+                )
             chunks = [allowed_extra[cid] for cid, meta in
                       zip(result["ids"][0], result["metadatas"][0])
                       if cid in allowed_extra and cid not in core_ids and search_enabled(meta)

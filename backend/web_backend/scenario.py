@@ -38,7 +38,7 @@ def public_scenario() -> dict:
         "roles": [{"id": row["player_id"], "name": row["player_name"], "interest": row["motivation"]}
                   for row in ROLES],
         "total_cost_rub": sum(item["cost"] for item in settings["components"]),
-        "max_bargaining_turns": settings["max_rounds"],
+        "max_bargaining_turns": len(ROLES),
     }
 
 
@@ -96,15 +96,15 @@ def build_search_index(runs_dir: Path, raw: bytes) -> tuple[Path, str]:
     digest = hashlib.sha256(raw).hexdigest()[:16]
     collection_name = f"city_n_{digest}_{config['INDEX_SCHEMA_VERSION']}"
     path = runs_dir / ".rag" / digest
-    client = chromadb.PersistentClient(path=str(path), settings=Settings(anonymized_telemetry=False))
-    collection = client.get_or_create_collection(name=collection_name, embedding_function=None,
-                                                  configuration={"hnsw": {"space": "cosine"}})
     records = [json.loads(row) for row in raw.splitlines() if row.strip()]
-    if collection.count() != len(records):
-        for start in range(0, len(records), 50):
-            batch = records[start:start + 50]
-            metadata = [{**{f"visible_{role}": role in record["audience"] for role in config["ROLES"]},
-                         "area": record["area"], "search_enabled": search_enabled(record)} for record in batch]
-            collection.upsert(ids=[r["chunk_id"] for r in batch], documents=[r["text"] for r in batch],
-                              embeddings=[r["embedding"] for r in batch], metadatas=metadata)
+    with chromadb.PersistentClient(path=str(path), settings=Settings(anonymized_telemetry=False)) as client:
+        collection = client.get_or_create_collection(name=collection_name, embedding_function=None,
+                                                      configuration={"hnsw": {"space": "cosine"}})
+        if collection.count() != len(records):
+            for start in range(0, len(records), 50):
+                batch = records[start:start + 50]
+                metadata = [{**{f"visible_{role}": role in record["audience"] for role in config["ROLES"]},
+                             "area": record["area"], "search_enabled": search_enabled(record)} for record in batch]
+                collection.upsert(ids=[r["chunk_id"] for r in batch], documents=[r["text"] for r in batch],
+                                  embeddings=[r["embedding"] for r in batch], metadatas=metadata)
     return path, collection_name

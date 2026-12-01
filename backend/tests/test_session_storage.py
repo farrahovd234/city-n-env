@@ -102,6 +102,23 @@ class SessionStorageTests(unittest.IsolatedAsyncioTestCase):
         await self.open_app()
         self.assertEqual(await self.snapshot(), failed)
 
+    async def test_cancel_can_be_retried_after_a_failed_write(self):
+        (await self.post(f"{self.path}/start")).raise_for_status()
+        before = await self.wait_for(lambda state: state["pending_input"])
+        headers = {"Idempotency-Key": uuid4().hex}
+        with fail_writes_when(lambda record: record["snapshot"]["status"] == "cancelled"):
+            failed = await self.api.post(f"{self.path}/cancel", headers=headers)
+        self.assertGreaterEqual(failed.status_code, 500)
+        self.assertEqual(await self.snapshot(), before)
+
+        retried = await self.api.post(f"{self.path}/cancel", headers=headers)
+        cancelled = retried.raise_for_status().json()
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.cookies = self.api.cookies
+        await self.app_context.aclose()
+        await self.open_app()
+        self.assertEqual(await self.snapshot(), cancelled)
+
     async def lose_storage_after_votes_are_saved(self):
         offline = False
 

@@ -57,6 +57,22 @@ class InteractiveAPITests(unittest.IsolatedAsyncioTestCase):
     async def test_unanimous_vote_applies_protocol(self):
         await self.play(accepted=True, result_failure=False)
 
+    async def test_public_scenario_matches_the_draft_bargaining_limit(self):
+        scenario = (await self.api.get("/api/v1/scenario")).raise_for_status().json()
+        draft = (await self.post("")).raise_for_status().json()
+        self.assertEqual(scenario["max_bargaining_turns"], 5)
+        self.assertEqual(draft["scenario"]["max_bargaining_turns"], 5)
+
+    async def test_two_first_tabs_keep_access_to_both_drafts(self):
+        # Both tabs send their first request before either receives an owner cookie.
+        requests = [self.api.build_request("POST", "/api/v1/games",
+                                           headers={"Idempotency-Key": uuid4().hex}) for _ in range(2)]
+        created = [(await self.api.send(request)).raise_for_status() for request in requests]
+        self.assertNotEqual(created[0].json()["game_id"], created[1].json()["game_id"])
+        for draft in created:
+            restored = await self.api.get(draft.headers["Location"])
+            self.assertEqual(restored.raise_for_status().json()["game_id"], draft.json()["game_id"])
+
     async def test_addressed_role_recognizes_a_personal_attack_and_answers_the_issue(self):
         def reply(_request):
             return tool_reply({"speech": "Готовы обсуждать график подвоза питьевой воды.",
