@@ -108,6 +108,18 @@ class InteractiveAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(started["settings"]["roles"][0]["strategy"], "Изменённая анкета")
         self.assertEqual((await self.api.post(path + "/start", headers=request)).json(), started)
 
+        self.path = "/" + created["game_id"]
+        await self.wait_for(lambda view: view["pending_input"])
+        late_start = {"Idempotency-Key": uuid4().hex, "X-Settings-Revision": str(first["last_event_id"])}
+        stale = await self.api.post(path + "/start", headers=late_start)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.json()["code"], "SETTINGS_CHANGED")
+
+        current_start = {**request, "Idempotency-Key": uuid4().hex}
+        current = (await self.api.post(path + "/start", headers=current_start)).raise_for_status().json()
+        self.assertEqual(current, await self.snapshot())
+        self.assertEqual((await self.api.post(path + "/start", headers=request)).json(), started)
+
     async def test_ai_instruction_reaches_next_speech_and_pause_waits_for_it(self):
         started, finish = asyncio.Event(), asyncio.Event()
         observed = []

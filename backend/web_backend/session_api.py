@@ -5,12 +5,13 @@ from datetime import datetime
 from hashlib import sha256
 import hmac
 import os
+import sqlite3
 from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import Body, Header, Query, Request, Response
 
-from .game_contract import (ERROR_RESPONSES, EventPage, GameSnapshot, Instruction, InstructionAccepted, ManualInput,
+from .game_contract import (ERROR_RESPONSES, ApiError, EventPage, GameSnapshot, Instruction, InstructionAccepted, ManualInput,
                             SetupSettings, SPEECH_PHASES, validate_setup_settings)
 from .instruction_setup import interpret_settings
 from .sessions import COOKIE, SESSION_TTL, GameSession, SessionStore, error, logger, now
@@ -52,8 +53,10 @@ class InteractiveGames:
         owner = request.cookies.get(COOKIE, "")
         if not hmac.compare_digest(record["owner"], sha256(owner.encode()).hexdigest()):
             raise error(404, "GAME_NOT_FOUND", NOT_FOUND)
-        if game_id in self.active:
-            return self.active[game_id][0]
+        self.store.flush_failure(record)
+        active = self.active.get(game_id)
+        if active and not active[1].done():
+            return active[0]
         return GameSession(self.store, record, self.images)
 
     def require(self, game_id, request):
@@ -91,10 +94,7 @@ class InteractiveGames:
                         await session.play(self.factory, self.options, self.rag)
             except Exception:
                 logger.exception("Интерактивная партия %s прервана", game_id)
-                if session.state["phase"] == "calculating_result":
-                    session.fail("RESULT_FAILED", "Не удалось рассчитать последствия. Повторите расчёт.")
-                else:
-                    session.fail("GAME_FAILED", "Не удалось завершить игру.")
+                session.fail()
 
         def finished(task):
             current = self.active.get(game_id)
@@ -147,17 +147,28 @@ def register_session_routes(app, games):
 
         def apply():
             nonlocal started
-            if session.state["status"] == "draft":
-                if not session.record.get("settings_saved"):
-                    raise error(409, "SETTINGS_REQUIRED", "Сохраните настройки перед запуском игры.")
-                if settings_revision is not None and settings_revision != session.state["last_event_id"]:
-                    raise error(409, "SETTINGS_CHANGED",
-                                "Настройки изменились в другой вкладке. Нажмите «Готово», чтобы запустить партию со своими ответами.")
+            draft = session.state["status"] == "draft"
+            if draft and not session.record.get("settings_saved"):
+                raise error(409, "SETTINGS_REQUIRED", "Сохраните настройки перед запуском игры.")
+            if session.state["status"] == "cancelled" and session.state["phase"] is None:
+                raise error(409, "GAME_CANCELLED", "Партия отменена.")
+
+            revision = session.state["last_event_id"] if draft else session.record.get("started_settings_revision")
+            if settings_revision is not None:
+                if revision is None:
+                    # Previously started sessions only recorded the revision in the event journal.
+                    revision = next((event["event_id"] for event in reversed(session.record["events"])
+                                     if event["type"] == "settings.saved"), None)
+                if settings_revision != revision:
+                    message = "Настройки изменились в другой вкладке. " + (
+                        "Нажмите «Готово», чтобы запустить партию со своими ответами." if draft
+                        else "Партия уже запущена с другой версией анкет.")
+                    raise error(409, "SETTINGS_CHANGED", message)
+            if draft:
+                session.record["started_settings_revision"] = revision
                 session.state.update(status="running", phase="positions")
                 session.emit("phase.changed")
                 started = True
-            elif session.state["status"] == "cancelled" and session.state["phase"] is None:
-                raise error(409, "GAME_CANCELLED", "Партия отменена.")
             return session.public()
 
         result = session.command(key, "start", settings_revision, apply)
@@ -237,7 +248,8 @@ def register_session_routes(app, games):
 
         return session.command(require_key(key), f"instruction:{role_id}", body.model_dump(), apply)
 
-    @app.post(f"{ROOT_PATH}/{{game_id}}/retry-result", response_model=GameSnapshot, responses=ERROR_RESPONSES)
+    @app.post(f"{ROOT_PATH}/{{game_id}}/retry-result", response_model=GameSnapshot,
+              responses={**ERROR_RESPONSES, 503: {"model": ApiError}})
     async def retry_result(game_id: str, request: Request, key: KeyHeader = None):
         session = games.require(game_id, request)
         started = False
@@ -251,7 +263,10 @@ def register_session_routes(app, games):
             started = True
             return session.public()
 
-        result = session.command(require_key(key), "retry-result", None, apply)
+        try:
+            result = session.command(require_key(key), "retry-result", None, apply)
+        except sqlite3.Error:
+            raise error(503, "STORAGE_UNAVAILABLE", "Хранилище недоступно. Повторите расчёт чуть позже.") from None
         if started:
             games.launch(session, retry=True)
         return result

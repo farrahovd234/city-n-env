@@ -93,6 +93,52 @@ class FundingOfferTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(funding["city_administration"], 20_000_000)
         self.assertIs(protocol["water_supply"]["value"], False)
 
+    async def test_other_roles_duplicate_request_does_not_override_an_explicit_refusal(self):
+        def decide(role, position, reply):
+            if role == "city_administration" and position == 1:
+                reply["own_contribution"] = {"action": "set", "amount_millions": 20}
+            if role == "environmental_ngo" and position == 1:
+                reply["condition_demands"] = [{"target": "city_administration", "lever_id": "water_supply",
+                                               "value_json": "true", "counter_to": ""}]
+            if role == "city_administration" and position == 2:
+                reply["responses"] = [{"demand_id": "d2", "decision": "reject"}]
+            if role in FUNDERS and position == 3:
+                reply["discussion"] = "confirm_funding_offer"
+
+        game = await self.play_with_quiet_agents(self.defaults(), decide)
+        city_replies = [row["content"] for row in game["messages"] if row["role_id"] == "city_administration"]
+        self.assertIn("Отклоняем требование стороны «Жители»", city_replies[1])
+        self.assertNotIn("Условия этого варианта: подвоз воды", city_replies[1])
+        protocol = {item["item_id"]: item for item in game["protocol"]["items"]}
+        funding = {entry["role_id"]: entry["amount_rub"] for entry in protocol["project_funding"]["funding"]}
+        self.assertIs(protocol["water_supply"]["value"], False)
+        self.assertEqual(funding["city_administration"], 20_000_000)
+
+    async def test_funded_project_reopens_a_refused_condition_only_with_an_explicit_change(self):
+        answers = self.defaults()
+        answers["city_administration"].update(water_supply=False, comfort_money=10, max_money=10)
+        answers["industrial_holding"].update(start_money=180, comfort_money=180, tax_relief=False)
+        answers["regional_government"].update(start_money=80, comfort_money=80, tax_relief=False)
+
+        for reopens in (False, True):
+            with self.subTest(reopens=reopens):
+                def decide(role, position, reply):
+                    if role == "city_administration" and position == 1:
+                        reply["own_contribution"] = {"action": "set", "amount_millions": 10}
+                    if role == "environmental_ngo" and position == 1:
+                        reply["condition_demands"] = [{"target": "city_administration", "lever_id": "water_supply",
+                                                       "value_json": "true", "counter_to": ""}]
+                    if role == "city_administration" and position == 2:
+                        reply["responses"] = [{"demand_id": "d1", "decision": "reject"}]
+                    if role == "city_administration" and position == 3 and reopens:
+                        reply["own_conditions"] = [{"lever_id": "water_supply", "value_json": "true"}]
+
+                game = await self.play_with_quiet_agents(answers, decide)
+                self.assertIn("Отклоняем требование стороны «Жители»", game["messages"][5]["content"])
+                protocol = {item["item_id"]: item["value"] for item in game["protocol"]["items"]}
+                self.assertIs(protocol["water_supply"], reopens)
+                self.assertEqual(game["protocol_status"], "accepted" if reopens else "rejected")
+
     async def test_rejecting_requested_amount_does_not_describe_a_new_pledge_as_unchanged(self):
         def decide(role, position, reply):
             if role == "city_administration" and position == 1:

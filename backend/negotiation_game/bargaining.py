@@ -137,9 +137,10 @@ def conditional_funding_offer(state, roles, levers, cost, objections):
         owner = state["player_ids"][owner_id]
         demands = [item for item in state["demands"] if item["lever_id"] == lever and item["target"] == owner
                    and item["value"] is True and item["status"] == "pending"]
-        unanswered = any(not item.get("response") for item in demands)
         # Анкета может подсказать предмет торга ещё до формального запроса. Ответ владельца имеет приоритет.
-        if not unanswered and (demands or not roles[interested_id][lever]):
+        if any(item.get("response") == "reject" for item in demands):
+            continue
+        if not any(not item.get("response") for item in demands) and (demands or not roles[interested_id][lever]):
             continue
         answers = roles[owner_id]
         if lever == "tax_relief" and not answers["tax_relief"]:
@@ -238,8 +239,11 @@ def _explicit_reply_context(answer, state):
 
 
 def priority_request(state, speaker):
-    pending = [item for item in state["demands"] if item["target"] == speaker
-               and item["status"] == "pending" and not item.get("response")]
+    addressed = [item for item in state["demands"] if item["target"] == speaker and item["status"] == "pending"]
+    rejected = {(item["demand_type"], item["lever_id"], item["value"])
+                for item in addressed if item.get("response") == "reject"}
+    pending = [item for item in addressed if not item.get("response")
+               and (item["demand_type"], item["lever_id"], item["value"]) not in rejected]
     if not pending:
         return None
     first = pending[0]
@@ -249,7 +253,7 @@ def priority_request(state, speaker):
     return first
 
 
-def _pending_reply(incoming, state, *, final=False):
+def pending_reply(incoming, state, *, final=False):
     author = incoming["from"]
     if incoming["demand_type"] == "pledge":
         player = state["players"][incoming["target"]]
@@ -310,7 +314,7 @@ def advance_negotiation(move, *, phase, role_id, roles, before, levers, cost, ob
                 return accepted
         limit = contribution_limit(before["players"][speaker]) if is_pledge else None
         if own_decision or confirmed_offer or (limit is not None and value > limit):
-            comment = _pending_reply(incoming, move.state, final=phase == "Последний раунд")
+            comment = pending_reply(incoming, move.state, final=phase == "Последний раунд")
             return NegotiatedMove(answer, move.state, move.action, comment)
         if offer and offer.covers(incoming):
             request = f"запрос стороны «{incoming['from']}» ({incoming['title']})"

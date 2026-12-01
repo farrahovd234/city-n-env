@@ -16,7 +16,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from .bargaining import (
     CONFIRM_FUNDING_OFFER, NegotiatedMove, add_pledge_requirements, advance_negotiation, compatible_funding_plan,
-    conditional_funding_offer, confirm_funding_offer, priority_request,
+    conditional_funding_offer, confirm_funding_offer, pending_reply, priority_request,
 )
 from .dialogue import (
     condition_requests, discussion_options, funding_hint, render_discussion, requested_conditions,
@@ -491,13 +491,10 @@ class NegotiationEngine:
                                   "message": "Ход пропущен: корректный ответ не получен.",
                                   "comment": "Корректный голос не получен.", "target": None}
                 recovered = True
-                selected = f"reply_{incoming['id']}" if incoming else None
-                if phase == "Последний раунд" and not refusal and CONFIRM_FUNDING_OFFER in options:
-                    if await self._confirm_open_offer({**current, "llm": llm}, turn, state, levers_config,
-                                                      total_cost, offer_prompt, delivery.strategy(current["prompt"], instructions)):
-                        selected = CONFIRM_FUNDING_OFFER
+                selected = None
+                offer = None
                 answer = PlayerTurn(speech="Обсудим условия проекта.", vote=None, own_contribution_millions=None,
-                                    own_levers={}, demands=[], responses=[refusal] if refusal else [],
+                                    own_levers={}, demands=[], responses=[],
                                     withdrawn_demands=[], addressed_to=None)
                 candidate, action = prepare_player_turn(answer, speaker, state, levers_config, total_cost)
             if questionnaire_speech:
@@ -513,30 +510,37 @@ class NegotiationEngine:
                 if offer and not own_confirmation and candidate != state:
                     offer = conditional_funding_offer(candidate, role_answers, levers_config, total_cost,
                                                       session.vote_objections)
-                if questionnaire_session and (not recovered or incoming):
+                if recovered and incoming:
+                    comment = pending_reply(incoming, state, final=phase == "Последний раунд")
+                if questionnaire_session and not recovered:
                     before_advance = candidate
                     advanced = advance_negotiation(
                         NegotiatedMove(answer, candidate, action), phase=phase, role_id=role_id,
                         roles=role_answers,
                         before=state, levers=levers_config, cost=total_cost,
-                        objections=session.vote_objections, requests=() if recovered else proposed_conditions,
+                        objections=session.vote_objections, requests=proposed_conditions,
                         offer=offer, confirmed_offer=bool(own_confirmation),
                     )
                     answer, candidate, action, comment = advanced.answer, advanced.state, advanced.action, advanced.comment
                     if offer and not own_confirmation and candidate != before_advance:
                         offer = conditional_funding_offer(candidate, role_answers, levers_config, total_cost,
                                                           session.vote_objections)
-                with_requirements = add_pledge_requirements(
-                    NegotiatedMove(answer, candidate, action, comment), pledge_requirements,
-                    speaker=speaker, before=state, levers=levers_config, cost=total_cost,
-                )
-                answer, candidate, action = with_requirements.answer, with_requirements.state, with_requirements.action
+                if not recovered:
+                    with_requirements = add_pledge_requirements(
+                        NegotiatedMove(answer, candidate, action, comment), pledge_requirements,
+                        speaker=speaker, before=state, levers=levers_config, cost=total_cost,
+                    )
+                    answer, candidate, action = with_requirements.answer, with_requirements.state, with_requirements.action
                 ordered = sorted(action["applied"], key=lambda item: item["kind"] != "DEMAND_RESPONSE")
                 decision = render_turn_decision(ordered, state)
                 objections = session.vote_objections(role_id, candidate) if questionnaire_session else []
                 current_options = discussion_options(role_id, speaker, answers, candidate, history, phase, total_cost,
                                                      objections, delivery=delivery)
                 eligible = {key: text for key, text in current_options.items() if key in options}
+                if delivery.allowed_guilt and len(delivery.allowed_guilt) == 1:
+                    required_topic = f"responsibility_{next(iter(delivery.allowed_guilt))}"
+                    if required_topic in eligible:
+                        selected = required_topic
                 opening_pledge = eligible.pop("opening_pledge", None)
                 if opening_pledge and not any(item["kind"] == "PLEDGE" for item in action["applied"]):
                     decision = f"{opening_pledge} {decision}".strip()
@@ -584,7 +588,7 @@ class NegotiationEngine:
                 answer = answer.model_copy(update={"speech": speech})
                 action.update(message=speech, discussion=topic)
                 if recovered:
-                    action["status"] = "questionnaire_response" if action["applied"] else "position_preserved"
+                    action["status"] = "position_preserved"
             elif reaction:
                 speech = f"{reaction} {answer.speech}"
                 answer = answer.model_copy(update={"speech": speech})

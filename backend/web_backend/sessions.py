@@ -44,6 +44,7 @@ class SessionStore:
     def __init__(self, runs: Path):
         runs.mkdir(parents=True, exist_ok=True)
         self.path = runs / "sessions.sqlite3"
+        self._pending_failures = {}
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, expires_at TEXT, data TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value BLOB)")
@@ -54,17 +55,43 @@ class SessionStore:
         # First-create retry works even if the Set-Cookie response was lost.
         return hmac.new(self.secret, key.encode(), hashlib.sha256).hexdigest()
 
-    def save(self, record):
+    def save(self, record, *, defer_failure=False):
         snapshot = record["snapshot"]
-        with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?)",
-                       (snapshot["game_id"], snapshot["expires_at"], json.dumps(record, ensure_ascii=False)))
+        game_id, expires_at = snapshot["game_id"], snapshot["expires_at"]
+        data = json.dumps(record, ensure_ascii=False)
+        try:
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.execute("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?)", (game_id, expires_at, data))
+        except sqlite3.Error as exc:
+            if not defer_failure:
+                raise
+            cutoff = now().isoformat()
+            self._pending_failures = {key: entry for key, entry in self._pending_failures.items() if entry[0] > cutoff}
+            self._pending_failures[game_id] = (expires_at, data)
+            logger.error("Статус сбоя партии %s не записан: %s", game_id, type(exc).__name__)
+        else:
+            self._pending_failures.pop(game_id, None)
+        return data
 
     def get(self, game_id):
+        cutoff = now().isoformat()
+        pending = self._pending_failures.get(game_id)
+        if pending is not None:
+            expires_at, data = pending
+            if expires_at > cutoff:
+                return json.loads(data)
+            del self._pending_failures[game_id]
         with closing(sqlite3.connect(self.path)) as db:
             row = db.execute("SELECT data FROM sessions WHERE id = ? AND expires_at > ?",
-                             (game_id, now().isoformat())).fetchone()
+                             (game_id, cutoff)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def flush_failure(self, record):
+        if record["snapshot"]["game_id"] in self._pending_failures:
+            try:
+                self.save(record)
+            except sqlite3.Error:
+                pass  # The failed status remains visible while writes are unavailable.
 
     def recover(self):
         with closing(sqlite3.connect(self.path)) as db, db:
@@ -78,6 +105,7 @@ class GameSession:
         self.store = store
         self.record = record
         self.state = record["snapshot"]
+        self._saved_data = None
         self.images = images
         self.changed = asyncio.Event()
         self.in_step = False
@@ -152,7 +180,7 @@ class GameSession:
         return objections
 
     def save(self):
-        self.store.save(self.record)
+        self._saved_data = self.store.save(self.record)
 
     def emit(self, kind, payload=None):
         self.state["last_event_id"] += 1
@@ -263,11 +291,20 @@ class GameSession:
         return "\n".join(f"{item['label']}: {item['final_value']}"
                          for item in self.state["forecast"]["indicators"])
 
-    def fail(self, code, text):
+    def fail(self, code=None, text=None):
+        # A failed write may have changed the in-memory phase, votes, or event cursor.
+        if self._saved_data is not None:
+            self.record = json.loads(self._saved_data)
+            self.state = self.record["snapshot"]
+        if code is None:
+            if self.record.get("result_input"):
+                code, text = "RESULT_FAILED", "Не удалось рассчитать последствия. Повторите расчёт."
+            else:
+                code, text = "GAME_FAILED", "Не удалось завершить игру."
         self.state.update(status="failed", error={"code": code, "message": text},
                           pending_input=None, current_role_id=None, pause_state="none")
         self.emit("game.failed")
-        self.save()
+        self.store.save(self.record, defer_failure=True)
 
     def _final_projection(self):
         raw = self.record["result_input"]

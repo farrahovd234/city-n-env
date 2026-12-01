@@ -200,21 +200,24 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(game["messages"]), 15)
         self.assertEqual(game["vote_summary"]["for"], 5)
 
-    async def test_final_clarification_recovers_an_invalid_acceptance_of_the_regions_part(self):
+    async def test_invalid_final_replies_do_not_confirm_the_regions_part_of_an_offer(self):
         answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
+        region_calls = []
 
         def decide(role, position, reply):
             if role in ("city_administration", "industrial_holding") and position == 2:
                 reply["discussion"] = "confirm_funding_offer"
-            if role == "regional_government" and position in (3, 4):
-                reply["responses"] = [{"demand_id": "d1", "decision": "accept"}]
-            if role == "regional_government" and position == 5:
-                reply.clear()
-                reply["discussion"] = "confirm_funding_offer"
+            if role == "regional_government":
+                region_calls.append(position)
+                if position in (3, 4):
+                    reply["responses"] = [{"demand_id": "d1", "decision": "accept"}]
 
         game = await self.play_with_quiet_agents(answers, decide)
-        self.assertIn("предоставить льготы", game["messages"][12]["content"])
-        self.assertEqual(game["vote_summary"]["for"], 5)
+        self.assertEqual(region_calls, [1, 2, 3, 4])
+        self.assertIn("Налоговые льготы предприятию» пока не согласован", game["messages"][12]["content"])
+        protocol = {item["item_id"]: item["value"] for item in game["protocol"]["items"]}
+        self.assertIs(protocol["tax_relief"], False)
+        self.assertEqual(game["protocol_status"], "rejected")
 
     async def test_final_clarification_cannot_commit_a_pledge_while_keeping_the_position(self):
         answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
@@ -310,20 +313,23 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(game["messages"][5]["content"].startswith("Принимаем требование стороны «Жители»"))
         self.assertIn("Смета собрана", game["messages"][10]["content"])
 
-    async def test_invalid_model_reply_still_answers_the_water_request(self):
+    async def test_invalid_model_replies_preserve_the_draft_with_a_pending_water_request(self):
         answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
         answers["city_administration"].update(water_supply=False, comfort_money=0, max_money=0)
         answers["industrial_holding"].update(start_money=180, comfort_money=180, tax_relief=False)
         answers["regional_government"].update(start_money=90, comfort_money=90, tax_relief=False)
 
         def decide(role, position, reply):
-            if role == "city_administration" and position in (2, 3):
+            if role == "city_administration" and position in (2, 3, 4, 5):
                 reply["responses"] = [{"demand_id": "d999", "decision": "accept"}]
 
         game = await self.play_with_quiet_agents(answers, decide)
-        self.assertTrue(game["messages"][5]["content"].startswith("Принимаем требование стороны «Жители»"))
-        self.assertIn("организовать подвоз питьевой воды", game["messages"][5]["content"])
-        self.assertEqual(game["vote_summary"]["for"], 5)
+        self.assertEqual(len(game["messages"]), 15)
+        self.assertIn("В проекте подвоз пока не предусмотрен", game["messages"][5]["content"])
+        self.assertNotIn("Принимаем требование", game["messages"][5]["content"])
+        protocol = {item["item_id"]: item["value"] for item in game["protocol"]["items"]}
+        self.assertIs(protocol["water_supply"], False)
+        self.assertEqual(game["vote_summary"]["for"], 4)
 
     async def test_invalid_unrelated_change_does_not_turn_an_explicit_refusal_into_an_acceptance(self):
         answers = {role: deepcopy(item["defaults"]) for role, item in QUESTIONNAIRES.items()}
@@ -331,7 +337,7 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
         answers["industrial_holding"].update(start_money=180, comfort_money=180, tax_relief=False)
         answers["regional_government"].update(start_money=90, comfort_money=90, tax_relief=False)
 
-        for correction, accepted in (("invalid", False), ("empty", False), ("accept", True)):
+        for correction, accepted in (("invalid", True), ("empty", False), ("accept", True)):
             with self.subTest(correction=correction):
                 def decide(role, position, reply):
                     if role != "city_administration":
@@ -342,11 +348,17 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
                     elif position == 3 and correction == "accept":
                         reply["responses"] = [{"demand_id": "d1", "decision": "accept"}]
                         reply["own_conditions"] = [{"lever_id": "water_supply", "value_json": "true"}]
+                    elif position == 4 and correction == "invalid":
+                        reply["own_conditions"] = [{"lever_id": "water_supply", "value_json": "true"}]
 
                 game = await self.play_with_quiet_agents(answers, decide)
-                decision = "Принимаем" if accepted else "Отклоняем"
-                self.assertTrue(game["messages"][5]["content"].startswith(
-                    f"{decision} требование стороны «Жители»"), game["messages"][5]["content"])
+                speech = game["messages"][5]["content"]
+                if correction == "invalid":
+                    self.assertIn("В проекте подвоз пока не предусмотрен", speech)
+                    self.assertIn("организовать подвоз питьевой воды", game["messages"][10]["content"])
+                else:
+                    decision = "Принимаем" if accepted else "Отклоняем"
+                    self.assertTrue(speech.startswith(f"{decision} требование стороны «Жители»"), speech)
                 protocol = {item["item_id"]: item["value"] for item in game["protocol"]["items"]}
                 self.assertIs(protocol["water_supply"], accepted)
                 self.assertIs(protocol["open_sensors"], True)
@@ -710,6 +722,9 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
                 votes = {row["role_id"]: row["vote"] for row in game["vote_summary"]["votes"]}
                 self.assertEqual(votes["environmental_ngo"], expected_vote)
                 self.assertEqual(game["protocol_status"], "rejected" if expected_vote == "against" else "accepted")
+                if expected_vote == "against":
+                    self.assertIn("Для нашей поддержки нужно возложить ответственность на холдинг целиком",
+                                  game["messages"][4]["content"])
 
     async def play_with_quiet_agents(self, answers, decide=None, *, style_reply=None, observe=None,
                                     instruction_reply=None):

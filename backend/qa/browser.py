@@ -16,6 +16,7 @@ from playwright.async_api import Error, async_playwright, expect
 import uvicorn
 
 from negotiation_game import engine
+from test_session_storage import fail_writes_when
 from test_web_api import fixture_model, tool_reply
 from web_backend.app import create_app
 
@@ -235,6 +236,11 @@ async def check_competing_starts(context):
         saved_b = await snapshot(tab_b, path)
         assert answers_by_role(saved_b)[HOLDING]["start_money"] == 122
 
+        release_b.set()
+        await expect(tab_b.locator("#debate-open-final")).to_be_visible()
+        game = await snapshot(tab_b, path)
+        assert game["status"] == "completed", game["status"]
+
         async with tab_a.expect_response(start_url) as rejected:
             release_a.set()
         response = await rejected.value
@@ -242,18 +248,14 @@ async def check_competing_starts(context):
         assert (await response.json())["code"] == "SETTINGS_CHANGED"
         assert response.request.headers.get("x-settings-revision") == str(saved_a["last_event_id"])
         await expect(tab_a.locator("#game-error")).to_contain_text("Настройки изменились в другой вкладке")
-        assert (await snapshot(tab_b, path))["status"] == "draft"
-        await tab_a.reload()
-        await expect(tab_a.locator("#question-start_money")).to_have_value("121")
+        assert await snapshot(tab_a, path) == game
     finally:
         release_a.set()
         release_b.set()
 
-    await expect(tab_b.locator('[data-screen-view="debate"]')).to_be_visible()
-    game = await snapshot(tab_b, path)
     assert game["settings"]["setup_mode"] == "manual", game["settings"]["setup_mode"]
     assert answers_by_role(game)[HOLDING]["start_money"] == 122
-    return {"setup_mode": "manual", "stale_start": "SETTINGS_CHANGED", "local_draft_reloaded": True,
+    return {"setup_mode": "manual", "stale_start": "SETTINGS_CHANGED", "winning_status": game["status"],
             "winning_start_money": 122}
 
 
@@ -317,6 +319,34 @@ async def check_instruction_preview(context):
     assert mutations == ["PUT", "PUT", "POST", "PUT", "POST"], mutations
     await expect(page.locator('[data-screen-view="debate"]')).to_be_visible()
     return {"edit_cancelled_start": True, "stale_preview_rejected": True, "confirmed_saved_revision": True}
+
+
+async def check_result_retry(context):
+    page = await context.new_page()
+    draft, path = await open_draft(page)
+    await autofill(page, draft["scenario"]["role_order"])
+
+    def fail_result_write(record):
+        return record["events"][-1]["type"] in {"game.completed", "game.failed"}
+
+    retry = page.locator("#retry-result")
+    with fail_writes_when(fail_result_write):
+        await page.locator("#submit-settings-btn").click()
+        await expect(page.locator("#result-error")).to_have_text("Не удалось рассчитать последствия. Повторите расчёт.")
+        await expect(retry).to_be_visible()
+        failed = await snapshot(page, path)
+        assert failed["status"] == "failed"
+
+    await retry.click()
+    reveal = page.locator("#debate-open-final")
+    await expect(reveal).to_be_visible()
+    await reveal.click()
+    await expect(page.locator("#outcome-title")).to_have_text("Открытая река")
+    completed = await snapshot(page, path)
+    assert completed["status"] == "completed"
+    assert completed["vote_summary"] == failed["vote_summary"]
+    assert completed["messages"] == failed["messages"]
+    return {"failure_rendered": True, "retry_from_saved_votes": True}
 
 
 async def check_ending(ending, context):
@@ -407,6 +437,7 @@ async def check_assistant(page, path, *, recover):
 async def run_browser_checks():
     """Run the browser release scenarios and return their results."""
     cases = [("automatic_recovery", check_automatic_recovery, {}), ("competing_starts", check_competing_starts, {})]
+    cases.append(("result_retry", check_result_retry, {}))
     mobile = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True}
     cases.append(("instruction_preview", check_instruction_preview, mobile))
     cases.extend((ending[0], partial(check_ending, ending), mobile) for ending in ENDINGS)

@@ -151,17 +151,21 @@ async def play(client, case, defaults, audit):
         violations.append("Неполная запись о действиях агентов")
     if not audit.get("successful_model_requests"):
         violations.append("Нет успешных запросов к живой модели")
+    requested_topics = {
+        role: any(msg["role_id"] == role and entry["discussion"] == topic
+                  for msg, entry in zip(messages, rows))
+        for role, topic in case.get("expected_discussion", {}).items()
+    }
+    for role, announced in requested_topics.items():
+        if not announced:
+            violations.append(f"Роль {role} не озвучила заданное условие до голосования")
     row.update(protocol=protocol, votes=ballot, pledged_rub=pledges / 100,
                conditions={name: item["value"] for name, item in items.items() if item.get("value") is not None},
                outcome=result["outcome_title"] if result else None, messages=messages,
                near_duplicates=near_duplicates, fallback_turns=[entry["turn"] for entry in rows
                                                                   if entry["status"] == "position_preserved"],
                questionnaire_responses=[entry["turn"] for entry in rows if entry["status"] == "questionnaire_response"],
-               requested_topics={
-                   role: any(msg["role_id"] == role and entry["discussion"] == topic
-                             for msg, entry in zip(messages, rows))
-                   for role, topic in case.get("expected_discussion", {}).items()
-               })
+               requested_topics=requested_topics)
     return row
 
 
