@@ -85,24 +85,32 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
     async def test_even_small_deficit_requires_five_votes_against(self):
         await self.play("automatic", deficit_millions=0.05)
 
-    async def play(self, mode, *, deficit_millions=0):
+    async def test_agents_can_reject_a_funded_protocol(self):
+        await self.play("automatic", model_against="environmental_ngo")
+
+    async def play(self, mode, *, deficit_millions=0, model_against=None):
         model_started, let_model_reply = asyncio.Event(), asyncio.Event()
         provider_prompts = {}
         model_votes = []
-        repeated_city_position = ("Заморозка тарифов — наше условие, но гарантию питьевой воды не включаем, "
-                                  "чтобы сохранить все 30 млн на реконструкцию.")
-        city_clarification = "Промкомплекс, какой вклад вы готовы записать в протокол?"
+        repeated_city_position = ("Заморозка тарифов — наше условие. Давайте отдельно решим, "
+                                  "как обеспечить жителей водой и уложиться в городской бюджет.")
 
         async def reply(request):
             body = json.loads(request.content)
             role = body["model"]
             provider_prompts.setdefault(role, []).extend(message["content"] for message in body["messages"])
             if "tools" not in body:
-                content = city_clarification if role == "city_administration" else "Мы выделим 90 млн ₽."
+                content = "Регион, вы подтвердили, что стройка уже закончена?"
                 return httpx.Response(200, json={"id": "clarification", "object": "chat.completion", "created": 0,
                     "model": role, "choices": [{"index": 0, "finish_reason": "stop",
                                                 "message": {"role": "assistant", "content": content}}]})
-            parameters = body["tools"][0]["function"]["parameters"]
+            function = body["tools"][0]["function"]
+            if function["name"] in {"DeliveryDraft", "SpeechReview"}:
+                arguments = {"styles": []} if function["name"] == "DeliveryDraft" else {"faithful": True}
+                response = tool_reply(arguments).json()
+                response["choices"][0]["message"]["tool_calls"][0]["function"]["name"] = function["name"]
+                return httpx.Response(200, json=response)
+            parameters = function["parameters"]
             properties = parameters["properties"]
             voting = properties["vote"]["enum"] != ["none"]
             if voting:
@@ -140,7 +148,8 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
                                      "amount_millions": 0 if voting else 20 if city_opening else contribution},
                 "own_conditions": own_conditions,
                 "pledge_demands": [], "condition_demands": [], "responses": [], "withdrawn_demands": [],
-                "addressed_to": "everyone", "vote": "for" if voting else "none",
+                "addressed_to": "everyone",
+                "vote": ("against" if role == model_against else "for") if voting else "none",
             })
 
         async with (
@@ -226,7 +235,8 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual([row["phase"] for row in messages], [phase for phase in ROUNDS for _ in range(5)])
                     self.assertEqual([row["role_id"] for row in messages], list(CONTRIBUTIONS) * 3)
                     self.assertEqual(len({row["message_id"] for row in messages}), 15)
-                    self.assertEqual(messages[0]["content"], city_clarification)
+                    self.assertEqual(messages[0]["content"],
+                                     "Холдинг и область, какие взносы вы готовы подтвердить в протоколе?")
                     self.assertEqual(messages[8]["content"],
                                      "Администрация, как вы предлагаете обеспечить жителей питьевой водой до запуска очистных?")
                     self.assertFalse(any(row.get("skipped") for row in messages))
@@ -235,9 +245,10 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
                                      "Признание вины — только разделённая ответственность.")
                     self.assertEqual(messages[5]["content"], repeated_city_position)
                     self.assertEqual(messages[7]["content"], messages[2]["content"])
-                    accepted = not deficit_millions
-                    votes_against = set() if accepted else set(CONTRIBUTIONS)
-                    self.assertEqual(set(model_votes), set(CONTRIBUTIONS) - votes_against)
+                    blocked = set(CONTRIBUTIONS) if deficit_millions else set()
+                    votes_against = blocked | ({model_against} if model_against else set())
+                    accepted = not votes_against
+                    self.assertEqual(set(model_votes), set(CONTRIBUTIONS) - blocked)
                     self.assertEqual(final["protocol_status"], "accepted" if accepted else "rejected")
                     self.assertEqual(final["vote_summary"], {
                         "for": 5 - len(votes_against), "against": len(votes_against), "abstain": 0,

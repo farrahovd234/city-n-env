@@ -5,18 +5,20 @@ from datetime import datetime
 from hashlib import sha256
 import hmac
 import os
+import sqlite3
 from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import Body, Header, Query, Request, Response
 
-from .game_contract import (ERROR_RESPONSES, EventPage, GameSnapshot, Instruction, InstructionAccepted, ManualInput,
+from .game_contract import (ERROR_RESPONSES, ApiError, EventPage, GameSnapshot, Instruction, InstructionAccepted, ManualInput,
                             SetupSettings, SPEECH_PHASES, validate_setup_settings)
 from .sessions import COOKIE, SESSION_TTL, GameSession, SessionStore, error, logger, now
 
 
 ROOT_PATH = "/api/v1/games"
 NOT_FOUND = "Партия не найдена."
+GAME_OWNER_COOKIE = "city_n_game_owner"
 
 
 class InteractiveGames:
@@ -48,11 +50,14 @@ class InteractiveGames:
         record = self.store.get(game_id)
         if record is None:
             return None
-        owner = request.cookies.get(COOKIE, "")
-        if not hmac.compare_digest(record["owner"], sha256(owner.encode()).hexdigest()):
+        credentials = (request.cookies.get(name) for name in (COOKIE, GAME_OWNER_COOKIE))
+        if not any(value and hmac.compare_digest(record["owner"], sha256(value.encode()).hexdigest())
+                   for value in credentials):
             raise error(404, "GAME_NOT_FOUND", NOT_FOUND)
-        if game_id in self.active:
-            return self.active[game_id][0]
+        self.store.flush_failure(record)
+        active = self.active.get(game_id)
+        if active and not active[1].done():
+            return active[0]
         return GameSession(self.store, record, self.images)
 
     def require(self, game_id, request):
@@ -70,10 +75,14 @@ class InteractiveGames:
         existing = self.store.get(game_id)
         session = (GameSession(self.store, existing, self.images) if existing else
                    GameSession.create(self.store, owner_hash, game_id, self.images))
-        response.set_cookie(COOKIE, owner, httponly=True, samesite="lax",
-                            secure=request.url.scheme == "https" or os.getenv("CITY_N_SECURE_COOKIE") == "1",
-                            max_age=int(SESSION_TTL.total_seconds()))
-        response.headers["Location"] = f"{ROOT_PATH}/{game_id}"
+        location = f"{ROOT_PATH}/{game_id}"
+        secure = request.url.scheme == "https" or os.getenv("CITY_N_SECURE_COOKIE") == "1"
+        ttl = int(SESSION_TTL.total_seconds())
+        response.set_cookie(COOKIE, owner, httponly=True, samesite="lax", secure=secure, max_age=ttl)
+        # Concurrent first requests may set different browser owners. Retain access to each game.
+        response.set_cookie(GAME_OWNER_COOKIE, owner, httponly=True, samesite="lax", secure=secure, max_age=ttl,
+                            path=location)
+        response.headers["Location"] = location
         response.status_code = 201
         return session.public()
 
@@ -90,10 +99,7 @@ class InteractiveGames:
                         await session.play(self.factory, self.options, self.rag)
             except Exception:
                 logger.exception("Интерактивная партия %s прервана", game_id)
-                if session.state["phase"] == "calculating_result":
-                    session.fail("RESULT_FAILED", "Не удалось рассчитать последствия. Повторите расчёт.")
-                else:
-                    session.fail("GAME_FAILED", "Не удалось завершить игру.")
+                session.fail()
 
         def finished(task):
             current = self.active.get(game_id)
@@ -112,6 +118,7 @@ def require_key(key):
 
 
 KeyHeader = Annotated[str | None, Header(alias="Idempotency-Key")]
+SettingsRevisionHeader = Annotated[int | None, Header(alias="X-Settings-Revision", ge=0)]
 
 
 def register_session_routes(app, games):
@@ -126,28 +133,41 @@ def register_session_routes(app, games):
         session.state["settings"] = values
         session.record["settings_saved"] = True
         session.emit("settings.saved")
+        session.record["settings_revision"] = session.state["last_event_id"]
         session.save()
         return session.public()
 
     @app.post(f"{ROOT_PATH}/{{game_id}}/start", response_model=GameSnapshot, responses=ERROR_RESPONSES)
-    async def start(game_id: str, request: Request, key: KeyHeader = None):
+    async def start(game_id: str, request: Request, key: KeyHeader = None,
+                    settings_revision: SettingsRevisionHeader = None):
         key = require_key(key)
         session = games.require(game_id, request)
         started = False
 
         def apply():
             nonlocal started
-            if session.state["status"] == "draft":
-                if not session.record.get("settings_saved"):
-                    raise error(409, "SETTINGS_REQUIRED", "Сохраните настройки перед запуском игры.")
+            if session.state["status"] == "cancelled" and session.state["phase"] is None:
+                raise error(409, "GAME_CANCELLED", "Партия отменена.")
+            draft = session.state["status"] == "draft"
+            if draft and not session.record.get("settings_saved"):
+                raise error(409, "SETTINGS_REQUIRED", "Сохраните настройки перед запуском игры.")
+            if settings_revision is not None:
+                current = session.record.get("settings_revision")
+                if current is None:
+                    current = next((event["event_id"] for event in reversed(session.record["events"])
+                                    if event["type"] == "settings.saved"), None)
+                if settings_revision != current:
+                    message = ("Настройки изменились в другой вкладке. "
+                               + ("Нажмите «Готово», чтобы сохранить свою анкету." if draft
+                                  else "Партия уже запущена с другой версией анкеты."))
+                    raise error(409, "SETTINGS_CHANGED", message)
+            if draft:
                 session.state.update(status="running", phase="positions")
                 session.emit("phase.changed")
                 started = True
-            elif session.state["status"] == "cancelled" and session.state["phase"] is None:
-                raise error(409, "GAME_CANCELLED", "Партия отменена.")
             return session.public()
 
-        result = session.command(key, "start", None, apply)
+        result = session.command(key, "start", settings_revision, apply)
         if started:
             games.launch(session)
         return result
@@ -224,7 +244,8 @@ def register_session_routes(app, games):
 
         return session.command(require_key(key), f"instruction:{role_id}", body.model_dump(), apply)
 
-    @app.post(f"{ROOT_PATH}/{{game_id}}/retry-result", response_model=GameSnapshot, responses=ERROR_RESPONSES)
+    @app.post(f"{ROOT_PATH}/{{game_id}}/retry-result", response_model=GameSnapshot,
+              responses={**ERROR_RESPONSES, 503: {"model": ApiError}})
     async def retry_result(game_id: str, request: Request, key: KeyHeader = None):
         session = games.require(game_id, request)
         started = False
@@ -238,7 +259,10 @@ def register_session_routes(app, games):
             started = True
             return session.public()
 
-        result = session.command(require_key(key), "retry-result", None, apply)
+        try:
+            result = session.command(require_key(key), "retry-result", None, apply)
+        except sqlite3.Error:
+            raise error(503, "STORAGE_UNAVAILABLE", "Хранилище недоступно. Повторите расчёт чуть позже.") from None
         if started:
             games.launch(session, retry=True)
         return result

@@ -361,6 +361,23 @@
               ],
               "title": "Idempotency-Key"
             }
+          },
+          {
+            "name": "X-Settings-Revision",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Settings-Revision"
+            }
           }
         ],
         "responses": {
@@ -901,6 +918,16 @@
               }
             },
             "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         }
       }

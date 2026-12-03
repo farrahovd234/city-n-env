@@ -174,8 +174,8 @@
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), (part) => part.toString(16).padStart(2, '0')).join('');
   }
 
-  async function api(path = '', method = 'GET', body, key) {
-    const headers = {};
+  async function api(path = '', method = 'GET', body, key, extraHeaders) {
+    const headers = { ...extraHeaders };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (method === 'POST') headers['Idempotency-Key'] = key || requestKey();
     const url = `/api/v1/games${path}`;
@@ -374,7 +374,7 @@
     clear() {
       clearTimeout(this.pollTimer);
       this.finishSpeechReveal();
-      const id = this.game?.game_id || localStorage.getItem(savedGame);
+      const id = this.game?.game_id || sessionStorage.getItem(savedGame) || localStorage.getItem(savedGame);
       if (id) localStorage.removeItem(draftKey(id));
       if (id) {
         try {
@@ -382,7 +382,8 @@
           sessionStorage.removeItem(analysisRoleKey(id));
         } catch { /* Analysis can run with storage disabled. */ }
       }
-      localStorage.removeItem(savedGame);
+      sessionStorage.removeItem(savedGame);
+      if (localStorage.getItem(savedGame) === id) localStorage.removeItem(savedGame);
       this.game = this.draft = this.inputId = null;
       this.pollRefresh = false;
       this.cursor = 0;
@@ -419,7 +420,7 @@
 
     async restore() {
       if (window.location.hash === '#instruction') this.screen('instruction');
-      const gameId = localStorage.getItem(savedGame);
+      const gameId = sessionStorage.getItem(savedGame) || localStorage.getItem(savedGame);
       if (gameId) {
         this.restoring = true;
         try {
@@ -545,6 +546,7 @@
       if (!recover && snapshot.last_event_id < this.game.last_event_id) return;
       const previous = this.game;
       this.game = snapshot;
+      sessionStorage.setItem(savedGame, snapshot.game_id);
       localStorage.setItem(savedGame, snapshot.game_id);
       if (recover) this.cursor = snapshot.last_event_id;
       for (const message of snapshot.messages) this.append(message);
@@ -1004,8 +1006,9 @@
         : this.draft.mode === 'automatic'
           ? { mode: 'automatic' }
           : { mode: 'manual', answers: this.draft.answers };
+      let saved;
       try {
-        await api(`/${id}/settings`, 'PUT', payload);
+        saved = await api(`/${id}/settings`, 'PUT', payload);
       } catch (error) {
         const issue = error.field_errors?.[0];
         const path = issue?.path || [];
@@ -1018,26 +1021,24 @@
           return;
         }
         if (error.status !== 409) throw error;
-        const saved = await api(`/${id}`);
-        if (saved.status === 'draft') throw error;
-        this.apply(saved, true);
-        return;
+        this.apply(await api(`/${id}`), true);
+        throw error;
       }
       try {
-        await this.command('/start');
+        await this.command('/start', undefined, { 'X-Settings-Revision': String(saved.last_event_id) });
       } catch (error) {
         if (!(error instanceof TypeError)) throw error;
-        const saved = await api(`/${id}`);
-        if (saved.status === 'draft') throw error;
-        this.apply(saved, true);
+        const current = await api(`/${id}`);
+        if (current.status === 'draft' || JSON.stringify(current.settings) !== JSON.stringify(saved.settings)) throw error;
+        this.apply(current, true);
       }
       localStorage.removeItem(draftKey(id));
     }
 
-    async command(path, body) {
+    async command(path, body, headers) {
       const id = this.game.game_id;
       try {
-        const snapshot = await api(`/${id}${path}`, 'POST', body);
+        const snapshot = await api(`/${id}${path}`, 'POST', body, undefined, headers);
         this.apply(snapshot);
       } catch (error) {
         if (error.status === 409) this.apply(await api(`/${id}`));

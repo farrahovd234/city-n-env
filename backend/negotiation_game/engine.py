@@ -5,7 +5,6 @@ import asyncio
 import copy
 import json
 import random
-import re
 import zlib
 from typing import Any
 
@@ -15,6 +14,10 @@ from openai import APIError
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from .delivery import (
+    DeliveryDraft, SpeechReview, accepted_review, accepted_styles, review_request,
+    speech_numbers_match, style_instructions, style_request,
+)
 from .schemas import (
     PlayerTurn, player_turn_tool_schema,
     normalize_player_turn, player_turn_examples, public_speech, repeats_position,
@@ -22,6 +25,7 @@ from .schemas import (
 from .rules import prepare_player_turn, is_owner, project_funding, questionnaire_game
 from .run_store import RunStore
 from .report import (
+    describe_validated_move,
     format_money,
     render_profile,
     render_player_levers,
@@ -238,6 +242,8 @@ class NegotiationEngine:
             return answer, action
         allow_abstain = "contribution_cap" not in state["players"][current["name"]]
         questionnaire_speech = not allow_abstain and not voting
+        role_id = current["profile"]["id"]
+        tone = self._role_tones.get(role_id) if questionnaire_speech else None
         voting_choices = "for/against/abstain" if allow_abstain else "for/against"
         llm = current["llm"]
         timeout = float(getattr(self, "request_timeout_seconds", 60))
@@ -314,7 +320,8 @@ class NegotiationEngine:
         if questionnaire_speech:
             role += ("\nИстория показывает позиции других участников. Реагируй на них от своей роли. "
                      "Чужой взнос, бюджет и условия не описывай от первого лица. "
-                     "Сформулируй своё требование или вопрос, не переписывая чужую реплику.\n")
+                     "Сформулируй своё требование или вопрос, не переписывая чужую реплику.\n"
+                     + style_instructions(tone or "neutral") + "\n")
         other_speeches = [row["command"] for row in getattr(self, "_live_history", [])
                           if row["speaker"] != current["name"] and row["command"]
                           and row["action"].get("status") != "position_preserved"]
@@ -366,7 +373,7 @@ class NegotiationEngine:
                                                allow_abstain=allow_abstain))))
                     continue
                 if questionnaire_speech:
-                    speech = await self._clarify_position({**current, "llm": llm}, phase, turn, state, total_cost)
+                    speech = self._reserve_speech(current)
                     answer = PlayerTurn(speech=speech, vote=None, own_contribution_millions=None,
                                         own_levers={}, demands=[], responses=[], withdrawn_demands=[], addressed_to=None)
                     _, action = prepare_player_turn(answer, current["name"], state, levers_config, total_cost)
@@ -376,41 +383,56 @@ class NegotiationEngine:
                               "vote": None, "status": "invalid_response", "applied": [],
                               "message": "Ход пропущен: корректный ответ не получен.",
                               "comment": "Корректный голос не получен.", "target": None}
+            if tone is not None:
+                neutral = describe_validated_move(action, state) or self._reserve_speech(current)
+                facts = (f"Решение в этом ходе: {neutral}\n\n"
+                         + render_draft_treaty(candidate, levers_config, total_cost))
+                result = None
+                if speech_numbers_match(answer.speech, facts):
+                    result = await self._delivery_request(
+                        {**current, "llm": llm}, SpeechReview, turn, "Проверка реплики",
+                        review_request(current["name"], answer.speech, facts, tone),
+                    )
+                if not accepted_review(result):
+                    answer = answer.model_copy(update={"speech": neutral})
+                    action["message"] = neutral
             state.clear()
             state.update(candidate)
             return answer, action
 
-    async def _clarify_position(self, current: dict, phase: str, turn: int, state: dict, total_cost: float) -> str:
-        """Продолжает диалог после двух некорректных ответов, сохраняя протокол."""
-        speaker = current["name"]
-        history = getattr(self, "_live_history", [])
-        prompt = [
-            SystemMessage(content=(
-                f"Ты представляешь сторону «{speaker}». Задай один короткий предметный вопрос "
-                "другой стороне по её предложению или нерешённому условию твоей стратегии. "
-                "Ответь одним вопросительным предложением по-русски без цифр. "
-                "Попроси уточнить или подтвердить предложение. Не объявляй новые обязательства, "
-                "изменения протокола, выплаченные суммы или результаты голосования."
-            )),
-            HumanMessage(content=(
-                f"Стратегия твоей стороны:\n{current['prompt']}\n\n"
-                f"{render_calculator(state, total_cost)}\n\n"
-                f"Недавние реплики:\n{render_history(history[-5:])}"
-            )),
-        ]
+    def _reserve_speech(self, current: dict) -> str:
+        question = CLARIFICATION_BY_ROLE[current["profile"]["id"]]
+        used = {row["command"] for row in self._live_history}
+        if question not in used:
+            return question
+        for row in reversed(self._live_history):
+            follow_up = f"Какие поправки можем обсудить после реплики №{row['turn']}?"
+            if row["command"] and follow_up not in used:
+                return follow_up
+        return "Что нам осталось согласовать перед голосованием?"
+
+    async def _delivery_request(self, current, schema, turn, phase, messages):
+        """Разбор и проверка подачи опциональны для уже валидного игрового хода."""
+        llm = current["llm"].with_structured_output(schema, method="function_calling", include_raw=True)
         try:
             async with asyncio.timeout(min(8.0, float(getattr(self, "request_timeout_seconds", 60)))):
-                response = await self._invoke_model(current, phase, turn, prompt)
-        except (TimeoutError, APIError, RuntimeError):
-            response = None
-        content = getattr(response, "content", None)
-        if isinstance(content, str):
-            speech = public_speech(content, speaker)
-            if re.fullmatch(r"[^.!?…\r\n\d]{8,280}\?", speech) and not any(
-                    repeats_position(speech, row["command"]) for row in history):
-                return speech
-        return CLARIFICATION_BY_ROLE.get(
-            current["profile"]["id"], "Какое условие протокола нам нужно уточнить, чтобы продвинуть переговоры?")
+                return await self._invoke_model({**current, "llm": llm}, phase, turn, messages)
+        except (TimeoutError, APIError, OutputParserException, RuntimeError):
+            return None
+
+    async def _resolve_role_tones(self, players):
+        instructions = {role["role_id"]: text for role in self.initial_roles
+                        if (text := (role.get("answers") or {}).get("custom_instructions"))}
+        if not instructions:
+            return {}
+        current = next(player for player in players if player["profile"]["id"] in instructions)
+        result = await self._delivery_request(current, DeliveryDraft, 0, "Разбор тона анкет", style_request(instructions))
+        styles = accepted_styles(result)
+        tones = {role_id: "neutral" for role_id in instructions}
+        for style in styles:
+            if style.role_id in tones and sum(item.role_id == style.role_id for item in styles) == 1:
+                tones[style.role_id] = style.tone
+        return tones
 
     async def _invoke_model(self, current: dict, phase: str, turn: int, messages: list):
         call = {
@@ -1094,8 +1116,9 @@ class NegotiationEngine:
             )
 
             deficit_info = f"Текущий статус бюджета проекта: {'✅ ПОЛНОСТЬЮ ЗАКРЫТ' if budget_closed else '⚠️ ДЕФИЦИТ ' + format_money(deficit)}. "
-            voting_rule = ("Голосуй ЗА только при полной смете и выполнении ключевых условий из своей анкеты. "
-                           "В остальных случаях голосуй ПРОТИВ. "
+            voting_rule = ("При полной смете и выполнении ключевых условий анкеты реши, "
+                           "достаточен ли компромисс для твоей стороны. При дефиците или нарушении "
+                           "обязательного условия голосуй ПРОТИВ. "
                            if questionnaire_vote else
                            "Прими взвешенное решение: если компромисс приемлем, допустимо голосовать ЗА или ВОЗДЕРЖАЛСЯ. ")
             system_message = (
@@ -1202,6 +1225,7 @@ class NegotiationEngine:
         self._rag_audit = []
         self._debug_calls = []
         self._debug_initial_state = None
+        self._role_tones = {}
         self._run_store = None
         history = []
         state = None
@@ -1226,6 +1250,8 @@ class NegotiationEngine:
             if session is not None:
                 await session.begin_phase("positions")
             async with asyncio.timeout(game_timeout if session is None else None):
+                if session is not None and session.uses_questionnaires:
+                    self._role_tones = await self._resolve_role_tones(players)
                 turn_counter = await self._run_phase1(players, state, history, rules, 0, levers_config, total_cost)
                 if session is not None:
                     await session.begin_phase("negotiation")

@@ -11,5 +11,6 @@ games/
 node_modules/
 .DS_Store
 .scratch/
+/.agents/skills/city-n-workflow/
 /tmp/
 /output/

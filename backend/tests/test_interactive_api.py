@@ -57,6 +57,49 @@ class InteractiveAPITests(unittest.IsolatedAsyncioTestCase):
     async def test_unanimous_vote_applies_protocol(self):
         await self.play(accepted=True, result_failure=False)
 
+    async def test_two_tabs_creating_first_drafts_keep_access_to_both(self):
+        requests = [self.api.build_request("POST", "/api/v1/games",
+                                           headers={"Idempotency-Key": uuid4().hex}) for _ in range(2)]
+        created = [(await self.api.send(request)).raise_for_status() for request in requests]
+        self.assertNotEqual(created[0].json()["game_id"], created[1].json()["game_id"])
+        for draft in created:
+            restored = await self.api.get(draft.headers["Location"])
+            self.assertEqual(restored.raise_for_status().json()["game_id"], draft.json()["game_id"])
+
+    async def test_stale_settings_revision_cannot_start_or_join_another_tabs_game(self):
+        created = (await self.post("")).raise_for_status().json()
+        self.path = "/" + created["game_id"]
+        path = f"/api/v1/games{self.path}"
+        roles = [{**role, "control_mode": "human"} for role in created["settings"]["roles"]]
+        for role in roles:
+            role.pop("spent_on_conditions_rub")
+        first = (await self.api.put(path + "/settings", json={"roles": roles})).raise_for_status().json()
+        old_headers = {"Idempotency-Key": uuid4().hex, "X-Settings-Revision": str(first["last_event_id"])}
+
+        async with httpx.AsyncClient(transport=self.transport, base_url="http://city.test",
+                                     cookies={COOKIE: self.api.cookies[COOKIE]}) as other_tab:
+            roles[0]["strategy"] = "Настройки второй вкладки"
+            second = (await other_tab.put(path + "/settings", json={"roles": roles})).raise_for_status().json()
+            stale = await self.api.post(path + "/start", headers=old_headers)
+            self.assertEqual(stale.status_code, 409, stale.text)
+            self.assertEqual(stale.json()["code"], "SETTINGS_CHANGED")
+            self.assertEqual((await self.snapshot())["status"], "draft")
+
+            headers = {"Idempotency-Key": uuid4().hex, "X-Settings-Revision": str(second["last_event_id"])}
+            started = (await other_tab.post(path + "/start", headers=headers)).raise_for_status().json()
+            self.assertEqual(started["settings"]["roles"][0]["strategy"], "Настройки второй вкладки")
+            await self.wait_for(lambda view: view["pending_input"])
+
+            stale = await self.api.post(path + "/start", headers=old_headers)
+            self.assertEqual(stale.status_code, 409, stale.text)
+            self.assertEqual(stale.json()["code"], "SETTINGS_CHANGED")
+            self.assertEqual((await other_tab.post(path + "/start", headers=headers)).json(), started)
+
+            different_revision = {**old_headers, "Idempotency-Key": headers["Idempotency-Key"]}
+            conflict = await other_tab.post(path + "/start", headers=different_revision)
+            self.assertEqual(conflict.status_code, 409, conflict.text)
+            self.assertEqual(conflict.json()["code"], "IDEMPOTENCY_CONFLICT")
+
     async def test_ai_instruction_reaches_next_speech_and_pause_waits_for_it(self):
         started, finish = asyncio.Event(), asyncio.Event()
         observed = []

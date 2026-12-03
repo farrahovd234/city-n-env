@@ -42,6 +42,7 @@ class SessionStore:
     def __init__(self, runs: Path):
         runs.mkdir(parents=True, exist_ok=True)
         self.path = runs / "sessions.sqlite3"
+        self._pending_failures: dict[str, tuple[str, str]] = {}
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, expires_at TEXT, data TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value BLOB)")
@@ -54,15 +55,45 @@ class SessionStore:
 
     def save(self, record):
         snapshot = record["snapshot"]
+        game_id = snapshot["game_id"]
+        data = json.dumps(record, ensure_ascii=False)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?)",
-                       (snapshot["game_id"], snapshot["expires_at"], json.dumps(record, ensure_ascii=False)))
+                       (game_id, snapshot["expires_at"], data))
+        self._pending_failures.pop(game_id, None)
+        return data
+
+    def save_failure(self, record):
+        try:
+            self.save(record)
+        except sqlite3.Error as exc:
+            snapshot = record["snapshot"]
+            game_id = snapshot["game_id"]
+            cutoff = now().isoformat()
+            self._pending_failures = {
+                key: item for key, item in self._pending_failures.items() if item[0] > cutoff
+            }
+            self._pending_failures[game_id] = (snapshot["expires_at"], json.dumps(record, ensure_ascii=False))
+            logger.error("Статус сбоя партии %s пока не сохранён (%s)", game_id, type(exc).__name__)
 
     def get(self, game_id):
+        cutoff = now().isoformat()
+        if pending := self._pending_failures.get(game_id):
+            expires_at, data = pending
+            if expires_at > cutoff:
+                return json.loads(data)
+            del self._pending_failures[game_id]
         with closing(sqlite3.connect(self.path)) as db:
             row = db.execute("SELECT data FROM sessions WHERE id = ? AND expires_at > ?",
-                             (game_id, now().isoformat())).fetchone()
+                             (game_id, cutoff)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def flush_failure(self, record):
+        if record["snapshot"]["game_id"] in self._pending_failures:
+            try:
+                self.save(record)
+            except sqlite3.Error:
+                pass  # The failed status remains visible while writes are unavailable.
 
     def recover(self):
         with closing(sqlite3.connect(self.path)) as db, db:
@@ -76,6 +107,7 @@ class GameSession:
         self.store = store
         self.record = record
         self.state = record["snapshot"]
+        self._last_saved: str | None = None
         self.images = images
         self.changed = asyncio.Event()
         self.in_step = False
@@ -109,7 +141,8 @@ class GameSession:
                 actions.append("submit_input")
             if state["phase"] in SPEECH_PHASES and not self.uses_questionnaires:
                 actions.append("add_instruction")
-        elif state["status"] == "failed" and (state["error"] or {}).get("code") == "RESULT_FAILED":
+        elif (state["status"] == "failed" and (state["error"] or {}).get("code") == "RESULT_FAILED"
+              and self.record.get("result_input")):
             actions = ["retry_result"]
         result = state["result"]
         if (state["status"] == "completed" and result and result.get("model_version") != MODEL_VERSION
@@ -129,7 +162,7 @@ class GameSession:
         return vote_objections(role_id, role["answers"], state)
 
     def save(self):
-        self.store.save(self.record)
+        self._last_saved = self.store.save(self.record)
 
     def emit(self, kind, payload=None):
         self.state["last_event_id"] += 1
@@ -240,11 +273,20 @@ class GameSession:
         return "\n".join(f"{item['label']}: {item['final_value']}"
                          for item in self.state["forecast"]["indicators"])
 
-    def fail(self, code, text):
+    def fail(self, code=None, text=None):
+        # A failed write may have updated the in-memory phase, votes, or event cursor.
+        if self._last_saved is not None:
+            self.record = json.loads(self._last_saved)
+            self.state = self.record["snapshot"]
+        if code is None:
+            if self.record.get("result_input"):
+                code, text = "RESULT_FAILED", "Не удалось рассчитать последствия. Повторите расчёт."
+            else:
+                code, text = "GAME_FAILED", "Не удалось завершить игру."
         self.state.update(status="failed", error={"code": code, "message": text},
                           pending_input=None, current_role_id=None, pause_state="none")
         self.emit("game.failed")
-        self.save()
+        self.store.save_failure(self.record)
 
     def _final_projection(self):
         raw = self.record["result_input"]
