@@ -22,6 +22,10 @@ class QuestionnaireReview(BaseModel):
     items: list[AnswerAdvice]
 
 
+def _sentence(text: str) -> str:
+    return text if text.endswith((".", "!", "?")) else text + "."
+
+
 def questionnaire_review(state: dict, role_id: str, answers: dict) -> QuestionnaireReview:
     protocol = {item["item_id"]: item for item in (state.get("protocol") or {}).get("items", [])}
     funding = {row["role_id"]: row["amount_rub"]
@@ -31,8 +35,8 @@ def questionnaire_review(state: dict, role_id: str, answers: dict) -> Questionna
     gap = max(0, round(total - collected, 2))
     context = ""
     if funding:
-        context = f"В проекте протокола было {format_money(collected)} из {format_money(total)}"
-        context += f" Не хватило {format_money(gap)}" if gap else " Смету закрыли."
+        context = _sentence(f"В проекте протокола было {format_money(collected)} из {format_money(total)}")
+        context += " " + (_sentence(f"Не хватило {format_money(gap)}") if gap else "Смету закрыли.")
 
     fields = {field["id"]: field for field in QUESTIONNAIRES[role_id]["fields"]}
     items = []
@@ -52,13 +56,13 @@ def questionnaire_review(state: dict, role_id: str, answers: dict) -> Questionna
         return protocol.get(key, {}).get("value")
 
     all_answers = {role["role_id"]: role.get("answers") or {} for role in state["settings"]["roles"]}
-    if role_id == "city_administration" and all_answers["city_residents"].get("water_supply"):
+    if role_id == "city_administration" and (all_answers.get("city_residents") or {}).get("water_supply"):
         water = ("В проекте закрепили подвоз, который жители отметили обязательным условием."
                  if agreed("water_supply") else
                  "Жители выбрали обязательный подвоз, а в проекте протокола он отсутствовал.")
         recommend("water_supply", True, water + " Если включите подвоз, укажите комфортный взнос и потолок до 10 млн ₽.")
     elif role_id == "industrial_holding":
-        if all_answers["environmental_ngo"].get("plant_mode") == "70%":
+        if (all_answers.get("environmental_ngo") or {}).get("plant_mode") == "70%":
             recommend("plant_mode", "70%", "НКО выбрала требование о снижении мощности до 70%. "
                       "Выберите этот режим, если готовы к уступке по мощности.")
         else:
@@ -66,7 +70,7 @@ def questionnaire_review(state: dict, role_id: str, answers: dict) -> Questionna
                       "Если льготы обязательны, они нужны при взносе выше комфортного уровня.")
     elif role_id == "regional_government":
         holding = funding.get("industrial_holding")
-        reason = f"В проекте взнос холдинга составил {format_money(holding)} " if holding is not None else ""
+        reason = _sentence(f"В проекте взнос холдинга составил {format_money(holding)}") + " " if holding is not None else ""
         recommend("holding_min", answers["holding_min"],
                   reason + "Сохраните этот минимум, если область готова выделять средства только при таком участии холдинга.")
     elif role_id == "city_residents":
@@ -108,6 +112,12 @@ def questionnaire_review(state: dict, role_id: str, answers: dict) -> Questionna
                       "раньше предложить больше средств в пределах своего потолка.")
 
     if not items:
-        recommend("holding_demand", answers["holding_demand"], "Сохраните этот нижний порог, "
-                  "если такой вклад холдинга всё ещё нужен городу для софинансирования.")
+        if "holding_demand" in answers:
+            recommend("holding_demand", answers["holding_demand"], "Сохраните этот нижний порог, "
+                      "если такой вклад холдинга всё ещё нужен городу для софинансирования.")
+        else:
+            fallback_id = next((field_id for field_id in fields if field_id in answers and field_id != "custom_instructions"), None)
+            if fallback_id is not None:
+                recommend(fallback_id, answers[fallback_id],
+                          "Сохраните этот ответ, если выбранный приоритет остаётся важным для следующей партии.")
     return QuestionnaireReview(context=context, items=items)

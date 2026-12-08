@@ -4,6 +4,7 @@ import asyncio
 from copy import deepcopy
 from functools import partial
 import json
+import re
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -11,9 +12,10 @@ from uuid import uuid4
 
 import httpx
 
-from test_web_api import PAUSE, fixture_model, tool_reply
+from test_web_api import PAUSE, fixture_model, is_voting_request, player_turn_reply, tool_reply
 from negotiation_game.rules import project_funding
 from web_backend.app import create_app
+from web_backend.questionnaire_review import questionnaire_review
 from web_backend.questionnaires import QUESTIONNAIRES, vote_objections
 
 
@@ -304,3 +306,108 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
             ("answers", "environmental_ngo", "water_supply"),
             ("answers", "city_residents"),
         })
+
+    async def test_environmental_ngo_budget_is_zero_across_schema_protocol_and_financial_load(self):
+        ngo = "environmental_ngo"
+
+        def reply(request):
+            body = json.loads(request.content)
+            role = body["model"]
+            voting = is_voting_request(body)
+            # NGO tries to pledge 10M; must be rejected because its budget is 0.
+            contribution = 10 if role == ngo and not voting else None
+            return player_turn_reply(role, speech=f"Позиция {role}.", voting=voting, contribution=contribution)
+
+        with tempfile.TemporaryDirectory() as directory, patch("negotiation_game.engine.asyncio.sleep", new=AsyncMock()):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as provider, asyncio.timeout(10):
+                app = create_app(runs_dir=directory, model_factory=partial(fixture_model, provider),
+                                 images=False, embedding_base_url="")
+                async with (
+                    app.router.lifespan_context(app),
+                    httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://city.test") as api,
+                ):
+                    created = (await api.post(ROOT, headers={"Idempotency-Key": uuid4().hex})).raise_for_status()
+                    path = created.headers["Location"]
+                    draft = created.json()
+                    self.assertEqual(draft["scenario"]["role_settings_schema"][ngo]["pledged_rub_max"], 0)
+                    # Draft exposes per-role defaults so UI can fill one role locally without overwriting others.
+                    for role_id, q in draft["scenario"]["questionnaires"].items():
+                        self.assertEqual(q["defaults"], QUESTIONNAIRES[role_id]["defaults"])
+
+                    (await api.put(path + "/settings", json={"mode": "automatic"})).raise_for_status()
+                    (await api.post(path + "/start", headers={"Idempotency-Key": uuid4().hex})).raise_for_status()
+                    while (final := (await api.get(path)).raise_for_status().json())["status"] == "running":
+                        await PAUSE(0.01)
+
+        self.assertEqual(final["status"], "completed", final.get("error"))
+        funding = {
+            row["role_id"]: row["amount_rub"]
+            for row in next(item for item in final["protocol"]["items"] if item["item_id"] == "project_funding")["funding"]
+        }
+        self.assertEqual(funding[ngo], 0)
+        ngo_load = next(row for row in final["result"]["financial_load"] if row["role_id"] == ngo)
+        self.assertEqual(ngo_load["budget_rub"], 0)
+        self.assertEqual(ngo_load["pledged_rub"], 0)
+        self.assertEqual(ngo_load["committed_rub"], 0)
+        self.assertIsNone(ngo_load["budget_used_percent"])
+        self.assertEqual(ngo_load["over_budget_rub"], 0)
+
+    async def test_questionnaire_review_punctuates_cleanly_and_handles_all_protocol_states_and_fallbacks(self):
+        answers = {role_id: deepcopy(row["defaults"]) for role_id, row in QUESTIONNAIRES.items()}
+        answers["city_residents"].update(water_supply=False, tariffs_freeze=False, open_sensors=False)
+        answers["industrial_holding"].update(plant_mode="100%", tax_relief=False)
+        answers["environmental_ngo"].update(plant_mode="100%")
+
+        for holding_pledge in (170, 160):
+            with self.subTest(holding_pledge=holding_pledge):
+                def reply(request, pledge=holding_pledge):
+                    body = json.loads(request.content)
+                    role = body["model"]
+                    voting = is_voting_request(body)
+                    contribution = pledge if role == "industrial_holding" else None
+                    return player_turn_reply(role, speech=f"Позиция {role}.", voting=voting,
+                                             contribution=contribution, conditions=[])
+
+                with tempfile.TemporaryDirectory() as directory, patch("negotiation_game.engine.asyncio.sleep", new=AsyncMock()):
+                    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as provider, asyncio.timeout(10):
+                        app = create_app(runs_dir=directory, model_factory=partial(fixture_model, provider),
+                                         images=False, embedding_base_url="")
+                        async with (
+                            app.router.lifespan_context(app),
+                            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://city.test") as api,
+                        ):
+                            created = (await api.post(ROOT, headers={"Idempotency-Key": uuid4().hex})).raise_for_status()
+                            path = created.headers["Location"]
+                            (await api.put(path + "/settings", json={"mode": "manual", "answers": answers})).raise_for_status()
+                            (await api.post(path + "/start", headers={"Idempotency-Key": uuid4().hex})).raise_for_status()
+                            while (final := (await api.get(path)).raise_for_status().json())["status"] == "running":
+                                await PAUSE(0.01)
+
+                            for role_id in QUESTIONNAIRES:
+                                resp = await api.get(f"{path}/analysis/questionnaire/{role_id}")
+                                self.assertEqual(resp.status_code, 200, (role_id, resp.text))
+                                review = resp.json()
+                                self.assertTrue(review["items"], role_id)
+                                self.assertTrue(review["context"].endswith("."), review["context"])
+                                self.assertNotIn("..", review["context"])
+                                for item in review["items"]:
+                                    self.assertTrue(item["reason"].endswith("."), item["reason"])
+                                    self.assertNotIn("..", item["reason"])
+                            if holding_pledge == 170:
+                                # Full funding + residents water_supply=False hits city_administration fallback.
+                                city_review = (await api.get(f"{path}/analysis/questionnaire/city_administration")).json()
+                                self.assertEqual(city_review["items"][0]["field_id"], "holding_demand")
+
+        # Verify sentence punctuation when money formatter omits trailing dots (e.g. ₽),
+        # and verify fallback safety even if role-specific branch adds no items for a non-city role.
+        with patch("web_backend.questionnaire_review.format_money", side_effect=lambda v: f"{int(v / 1_000_000)} млн ₽"):
+            review = questionnaire_review(final, "regional_government", answers["regional_government"])
+        self.assertRegex(review.context, r"млн ₽\. Не хватило \d+ млн ₽\.$")
+        self.assertRegex(review.items[0].reason, r"млн ₽\. Сохраните ")
+        self.assertIsNone(re.search(r"₽\s+[А-ЯЁ]", review.context))
+        self.assertIsNone(re.search(r"₽\s+[А-ЯЁ]", review.items[0].reason))
+        # Empty protocol/funding and synthetic role without holding_demand cannot raise KeyError.
+        minimal_state = {**final, "protocol": None}
+        for role_id in QUESTIONNAIRES:
+            rev = questionnaire_review(minimal_state, role_id, answers[role_id])
+            self.assertTrue(rev.items, role_id)

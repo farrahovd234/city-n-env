@@ -93,7 +93,7 @@
     {
       "player_id": "environmental_ngo",
       "player_name": "Эко-НКО",
-      "budget_millions": 10,
+      "budget_millions": 0,
       "expected_own_share": 0,
       "desired_responsible": {
         "water_supply": "city_administration",

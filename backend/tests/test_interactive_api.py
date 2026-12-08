@@ -132,7 +132,10 @@ class InteractiveAPITests(unittest.IsolatedAsyncioTestCase):
                     stale = await self.api.post(path + "/start", headers=old_headers)
                     self.assertEqual(stale.status_code, 409, stale.text)
                     self.assertEqual(stale.json()["code"], "SETTINGS_CHANGED")
-                    self.assertEqual((await other_tab.post(path + "/start", headers=headers)).json(), started)
+                    replayed = (await other_tab.post(path + "/start", headers=headers)).raise_for_status().json()
+                    self.assertEqual(replayed["game_id"], started["game_id"])
+                    self.assertEqual(replayed["status"], "running")
+                    self.assertEqual(replayed["settings"], started["settings"])
 
                     different_revision = {**old_headers, "Idempotency-Key": headers["Idempotency-Key"]}
                     conflict = await other_tab.post(path + "/start", headers=different_revision)
@@ -220,7 +223,10 @@ class InteractiveAPITests(unittest.IsolatedAsyncioTestCase):
                 start_key = uuid4().hex
                 start = await self.post(self.path + "/start", key=start_key)
                 self.assertEqual(start.status_code, 200, start.text)
-                self.assertEqual((await self.post(self.path + "/start", key=start_key)).json(), start.json())
+                replayed = (await self.post(self.path + "/start", key=start_key)).raise_for_status().json()
+                self.assertEqual(replayed["game_id"], start.json()["game_id"])
+                self.assertEqual(replayed["status"], "running")
+                self.assertEqual(replayed["settings"], start.json()["settings"])
 
                 if result_failure:
                     failed = await self.wait_for(lambda view: view["status"] == "failed")

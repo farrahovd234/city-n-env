@@ -27,6 +27,7 @@ SESSION_TTL = timedelta(days=7)
 COOKIE = "city_n_owner"
 EVENT_LIMIT = 256
 EVENT_PAGE = 50
+COMMAND_LIMIT = 128
 
 
 def error(status, code, message, fields=()):
@@ -171,14 +172,16 @@ class GameSession:
 
     def command(self, key, command, body, apply):
         fingerprint = hashlib.sha256(json.dumps([command, body], sort_keys=True).encode()).hexdigest()
-        entry = self.record["commands"].get(key)
+        commands = self.record["commands"]
+        entry = commands.get(key)
         if entry is not None:
             if entry["fingerprint"] != fingerprint:
                 raise error(409, "IDEMPOTENCY_CONFLICT", "Для другой команды нужен новый ключ.")
-            return entry["response"]
+            return self.public()
         response = apply()
-        # Copy snapshot data before the engine can mutate it again.
-        self.record["commands"][key] = {"fingerprint": fingerprint, "response": json.loads(json.dumps(response))}
+        commands[key] = {"fingerprint": fingerprint}
+        while len(commands) > COMMAND_LIMIT:
+            commands.pop(next(iter(commands)))
         self.save()
         self.changed.set()
         return response

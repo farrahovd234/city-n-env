@@ -232,7 +232,7 @@
         const targetRole = this.pendingAutoRole || this.selectedRole;
         this.pendingAutoRole = null;
         if (autoDialog.returnValue === 'confirm' && this.currentScreen === 'settings') {
-          void this.fillDefaults(targetRole);
+          this.fillDefaults(targetRole);
         }
       });
       $('latest-speech').onclick = () => {
@@ -567,53 +567,27 @@
       const dialog = $('auto-settings-dialog');
       if (dialog.open || this.busy || this.game?.status !== 'draft') return;
       const roleAnswers = this.draft.answers[roleId] || {};
-      const hasRoleAnswers = Object.keys(roleAnswers).length > 0;
+      const hasRoleAnswers = Object.values(roleAnswers).some((value) => value !== undefined && value !== '');
       if (hasRoleAnswers) {
         this.pendingAutoRole = roleId;
         $('auto-dialog-copy').textContent = `Готовые настройки заменят текущие ответы в анкете «${this.roleName(roleId)}».`;
         dialog.returnValue = '';
         dialog.showModal();
       } else {
-        void this.fillDefaults(roleId);
+        this.fillDefaults(roleId);
       }
     }
 
-    async fillDefaults(roleId = this.selectedRole) {
+    fillDefaults(roleId = this.selectedRole) {
       if (this.game?.status !== 'draft' || !roleId) return;
-      const id = this.game.game_id;
-      const button = $('roles-nav').querySelector(`.role-auto-btn[data-auto-role="${roleId}"]`);
-      await this.act(async () => {
-        if (button) {
-          button.setAttribute('aria-busy', 'true');
-          button.textContent = 'ПОДГОТОВКА…';
-        }
-        $('setup-card').dataset.state = 'pending';
-        this.notice('setup-auto-error');
-        this.notice('setup-mode', 'Загружаем настройки стороны…');
-        try {
-          const snapshot = await api(`/${id}/settings`, 'PUT', { mode: 'automatic' });
-          if (this.game?.game_id !== id) return;
-          this.apply(snapshot);
-          const defaults = snapshot.settings.roles.find((role) => role.role_id === roleId)?.answers;
-          if (defaults) {
-            this.draft.answers[roleId] = { ...defaults };
-          }
-          this.draft.mode = 'manual';
-          this.draft.usedDefaults = true;
-          this.draft.selectedRole = this.selectedRole;
-          this.saveDraft();
-          this.selectRole(this.selectedRole);
-        } catch (error) {
-          if (error.status === 404 || error.status === 409) throw error;
-          this.notice('setup-auto-error', error.message || 'Повторите автонастройку.');
-        } finally {
-          if (button) {
-            button.textContent = 'АВТОНАСТРОЙКА';
-            button.removeAttribute('aria-busy');
-          }
-          if (this.game?.game_id === id) this.renderSettingsNav();
-        }
-      });
+      const defaults = this.questionnaires?.[roleId]?.defaults;
+      if (!defaults) return;
+      this.draft.answers[roleId] = { ...defaults };
+      this.draft.mode = 'manual';
+      this.draft.usedDefaults = true;
+      this.draft.selectedRole = this.selectedRole;
+      this.saveDraft();
+      this.selectRole(this.selectedRole);
     }
 
     missingQuestion(roleId) {

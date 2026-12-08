@@ -4,6 +4,7 @@ import asyncio
 from contextlib import AsyncExitStack, contextmanager
 from functools import partial
 import json
+from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
@@ -14,6 +15,7 @@ import httpx
 
 from test_web_api import PAUSE, fixture_model, is_voting_request, player_turn_reply
 from web_backend.app import create_app
+from web_backend.sessions import COMMAND_LIMIT, SessionStore
 
 
 @contextmanager
@@ -68,8 +70,8 @@ class SessionStorageTests(unittest.IsolatedAsyncioTestCase):
         ))
         await self.app_context.enter_async_context(self.app.router.lifespan_context(self.app))
 
-    async def post(self, path, body=None):
-        return await self.api.post(path, json=body, headers={"Idempotency-Key": uuid4().hex})
+    async def post(self, path, body=None, key=None):
+        return await self.api.post(path, json=body, headers={"Idempotency-Key": key or uuid4().hex})
 
     async def snapshot(self):
         return (await self.api.get(self.path)).raise_for_status().json()
@@ -147,8 +149,13 @@ class SessionStorageTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_result_retries(failed)
 
     async def assert_result_retries(self, failed):
-        (await self.post(f"{self.path}/retry-result")).raise_for_status()
+        retry_key = uuid4().hex
+        first = (await self.post(f"{self.path}/retry-result", key=retry_key)).raise_for_status().json()
         completed = await self.wait_for(lambda state: state["status"] == "completed")
+        # Replaying retry-result with the same key returns consistent snapshot without error or re-run.
+        replayed = (await self.post(f"{self.path}/retry-result", key=retry_key)).raise_for_status().json()
+        self.assertEqual(replayed["game_id"], first["game_id"])
+        self.assertEqual(replayed["status"], "completed")
         self.assertEqual(completed["result"]["basis"], "no_agreement")
         self.assertEqual(completed["vote_summary"], failed["vote_summary"])
         self.assertEqual(completed["messages"], failed["messages"])
@@ -167,3 +174,71 @@ class SessionStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(failed["vote_summary"])
         self.assertEqual(failed["available_actions"], [])
         self.assertEqual((await self.post(f"{self.path}/retry-result")).status_code, 409)
+
+    async def test_idempotent_commands_store_compact_bounded_cache_without_snapshot_copies(self):
+        started_turn, release_turn = asyncio.Event(), asyncio.Event()
+
+        async def gated_reply(request):
+            started_turn.set()
+            await release_turn.wait()
+            return rejected_vote_reply(request)
+
+        gated_provider = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.MockTransport(gated_reply)))
+        self.provider = gated_provider
+        self.cookies = self.api.cookies
+        await self.app_context.aclose()
+        await self.open_app()
+        game_id = self.path.rsplit("/", 1)[-1]
+
+        with patch("negotiation_game.engine.asyncio.sleep", new=AsyncMock()):
+            start_key = uuid4().hex
+            started = (await self.post(f"{self.path}/start", key=start_key)).raise_for_status().json()
+            await started_turn.wait()
+
+            # Replay start -> consistent running snapshot; reuse start key on pause -> 409 conflict.
+            replayed_start = (await self.post(f"{self.path}/start", key=start_key)).raise_for_status().json()
+            self.assertEqual(replayed_start["game_id"], started["game_id"])
+            self.assertEqual(replayed_start["status"], "running")
+            conflict = await self.post(f"{self.path}/pause", key=start_key)
+            self.assertEqual(conflict.status_code, 409, conflict.text)
+            self.assertEqual(conflict.json()["code"], "IDEMPOTENCY_CONFLICT")
+
+            # Replay pause and continue idempotently.
+            pause_key = uuid4().hex
+            paused = (await self.post(f"{self.path}/pause", key=pause_key)).raise_for_status().json()
+            replayed_pause = (await self.post(f"{self.path}/pause", key=pause_key)).raise_for_status().json()
+            self.assertEqual(paused["pause_state"], "requested")
+            self.assertEqual(replayed_pause["pause_state"], "requested")
+            self.assertEqual(replayed_pause["last_event_id"], paused["last_event_id"])
+
+            continue_key = uuid4().hex
+            resumed = (await self.post(f"{self.path}/continue", key=continue_key)).raise_for_status().json()
+            replayed_continue = (await self.post(f"{self.path}/continue", key=continue_key)).raise_for_status().json()
+            self.assertEqual(resumed["pause_state"], "none")
+            self.assertEqual(replayed_continue["pause_state"], "none")
+            self.assertEqual(replayed_continue["last_event_id"], resumed["last_event_id"])
+
+            # Replay cancel idempotently.
+            cancel_key = uuid4().hex
+            cancelled = (await self.post(f"{self.path}/cancel", key=cancel_key)).raise_for_status().json()
+            replayed_cancel = (await self.post(f"{self.path}/cancel", key=cancel_key)).raise_for_status().json()
+            self.assertEqual(cancelled["status"], "cancelled")
+            self.assertEqual(replayed_cancel, cancelled)
+            release_turn.set()
+
+        stored = SessionStore(Path(self.runs)).get(game_id)
+        self.assertEqual(len(stored["commands"]), 4)
+        for entry in stored["commands"].values():
+            self.assertNotIn("response", entry)
+        serialized = json.dumps(stored["commands"], ensure_ascii=False)
+        self.assertNotIn("questionnaires", serialized)
+        self.assertNotIn("scenario", serialized)
+        self.assertLess(len(serialized), 1024)
+
+        # Bounded command history under > COMMAND_LIMIT distinct keys.
+        for _ in range(COMMAND_LIMIT + 10):
+            (await self.post(f"{self.path}/cancel")).raise_for_status()
+        bounded = SessionStore(Path(self.runs)).get(game_id)
+        self.assertEqual(len(bounded["commands"]), COMMAND_LIMIT)
+        for entry in bounded["commands"].values():
+            self.assertNotIn("response", entry)
