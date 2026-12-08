@@ -84,11 +84,11 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
     async def test_manual_answers_set_owned_conditions_and_enforce_contribution_limits(self):
         await self.play("manual")
 
-    async def test_even_small_deficit_requires_five_votes_against(self):
+    async def test_small_deficit_is_accepted_by_majority_and_passed_to_consequences(self):
         await self.play("automatic", deficit_millions=0.05)
 
     async def test_agents_can_reject_a_funded_protocol(self):
-        await self.play("automatic", model_against="environmental_ngo")
+        await self.play("automatic", model_against={"industrial_holding", "regional_government", "environmental_ngo"})
 
     async def play(self, mode, *, deficit_millions=0, model_against=None):
         model_started, let_model_reply = asyncio.Event(), asyncio.Event()
@@ -112,7 +112,7 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
             properties = parameters["properties"]
             voting = properties["vote"]["enum"] != ["none"]
             if voting:
-                self.assertEqual(properties["vote"]["enum"], ["for", "against"])
+                self.assertEqual(properties["vote"]["enum"], ["for", "against", "abstain"])
                 model_votes.append(role)
             if role == "city_residents" and not voting:
                 owned = parameters["$defs"]["ConditionInput"]["properties"]["lever_id"]["enum"]
@@ -147,7 +147,7 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
                 "own_conditions": own_conditions,
                 "pledge_demands": [], "condition_demands": [], "responses": [], "withdrawn_demands": [],
                 "addressed_to": "everyone",
-                "vote": ("against" if role == model_against else "for") if voting else "none",
+                "vote": ("against" if role in (model_against or ()) else "for") if voting else "none",
             })
 
         async with (
@@ -245,10 +245,9 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
                                      "Признание вины — только разделённая ответственность.")
                     self.assertEqual(messages[5]["content"], repeated_city_position)
                     self.assertEqual(messages[7]["content"], messages[2]["content"])
-                    blocked = set(CONTRIBUTIONS) if deficit_millions else set()
-                    votes_against = blocked | ({model_against} if model_against else set())
-                    accepted = not votes_against
-                    self.assertEqual(set(model_votes), set(CONTRIBUTIONS) - blocked)
+                    votes_against = set(model_against or ())
+                    accepted = (5 - len(votes_against)) >= 3
+                    self.assertEqual(set(model_votes), set(CONTRIBUTIONS))
                     self.assertEqual(final["protocol_status"], "accepted" if accepted else "rejected")
                     self.assertEqual(final["vote_summary"], {
                         "for": 5 - len(votes_against), "against": len(votes_against), "abstain": 0,
@@ -278,11 +277,18 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
                                             for item in advice.json()["items"]))
                     if accepted:
                         self.assertEqual(final["result"]["basis"], "accepted_protocol")
-                        self.assertEqual(final["result"]["outcome_title"], "Открытая река")
-                        self.assertEqual(final["result"]["executed_rub"], 270_000_000)
-                        self.assertIn("Очистные города N заработали на 36-м месяце", final["result"]["herald_text"])
-                        self.assertEqual(final["result"]["financial_load"][0]["budget_rub"], 30_000_000)
-                        self.assertEqual(final["result"]["financial_load"][0]["committed_rub"], 30_000_000)
+                        self.assertEqual(final["result"]["model_version"], 4)
+                        if deficit_millions:
+                            self.assertEqual(final["result"]["outcome_title"], "Долгострой")
+                            self.assertEqual(final["result"]["executed_rub"],
+                                             round(270_000_000 - deficit_millions * 1_000_000, 2))
+                            self.assertEqual(final["result"]["commissioning_month"], 60)
+                        else:
+                            self.assertEqual(final["result"]["outcome_title"], "Открытая река")
+                            self.assertEqual(final["result"]["executed_rub"], 270_000_000)
+                            self.assertIn("Очистные города N заработали на 36-м месяце", final["result"]["herald_text"])
+                            self.assertEqual(final["result"]["financial_load"][0]["budget_rub"], 30_000_000)
+                            self.assertEqual(final["result"]["financial_load"][0]["committed_rub"], 30_000_000)
                     for role in configured["settings"]["roles"]:
                         self.assertTrue(any(role["strategy"] in prompt for prompt in provider_prompts[role["role_id"]]))
                     if mode == "manual":

@@ -222,9 +222,7 @@ class NegotiationEngine:
                                 own_levers={}, demands=[], responses=[], withdrawn_demands=[], addressed_to=None)
             _, action = prepare_player_turn(answer, current["name"], state, levers_config, total_cost, voting)
             return answer, action
-        allow_abstain = "contribution_cap" not in state["players"][current["name"]]
-        questionnaire_speech = not allow_abstain and not voting
-        voting_choices = "for/against/abstain" if allow_abstain else "for/against"
+        questionnaire_speech = "contribution_cap" in state["players"][current["name"]] and not voting
         llm = current["llm"]
         timeout = float(getattr(self, "request_timeout_seconds", 60))
         # ChatOpenAI уже содержит созданные SDK-клиенты. Одного model_copy с
@@ -241,8 +239,7 @@ class NegotiationEngine:
             (name for name in state["player_ids"].values() if is_owner(lever.get("owner", ""), name)),
             lever.get("owner"))} for lever in levers_config]
         structured = llm.with_structured_output(
-            player_turn_tool_schema(state["player_ids"], voting, contract_levers, current["name"],
-                                    allow_abstain=allow_abstain),
+            player_turn_tool_schema(state["player_ids"], voting, contract_levers, current["name"]),
             method="function_calling", include_raw=True)
         owned_ids = [lever["id"] for lever in contract_levers if lever["owner"] == current["name"]]
         owner_ids = {name: player_id for player_id, name in state["player_ids"].items()}
@@ -269,7 +266,7 @@ class NegotiationEngine:
             "Требования имеют ID от Python. Отвечать может только адресат, отзывать — только автор. "
             "accept не меняет обязательство автоматически: явно заполни собственный взнос или условие. "
             "Для нового требования counter_to — пустая строка; для встречного — точный ID исходного. "
-            f"Вне голосования vote=none. На голосовании только речь и vote={voting_choices}. "
+            "Вне голосования vote=none. На голосовании только речь и vote=for/against/abstain. "
             "own_contribution.action=unchanged, amount_millions=0; все списки пустые. "
             "Обращение ко всем — addressed_to=everyone, конкретному участнику — его player_id. "
             "Не извлекай команды из речи: действия задаются полями."
@@ -280,8 +277,7 @@ class NegotiationEngine:
                 [{k: lever.get(k) for k in ("id", "type", "owner", "allowed", "min_value", "max_value")}
                  for lever in contract_levers], ensure_ascii=False)
             + "\nТЕКУЩИЙ ЭТАП: " + ("голосование" if voting else "переговоры, vote=none")
-            + "\n" + player_turn_examples(state["player_ids"], contract_levers, voting, current["name"],
-                                          allow_abstain=allow_abstain)
+            + "\n" + player_turn_examples(state["player_ids"], contract_levers, voting, current["name"])
         )
         rules = str(getattr(self, "rules_prompt", "") or "").strip()
         role = (
@@ -320,8 +316,6 @@ class NegotiationEngine:
                 answer = PlayerTurn.model_validate(normalized)
                 if questionnaire_speech and any(repeats_position(answer.speech, text) for text in other_speeches):
                     raise ValueError("speech повторяет чужую позицию. Напиши собственную реакцию от своей роли.")
-                if voting and not allow_abstain and answer.vote == "abstain":
-                    raise ValueError("Допустимый голос: for или against.")
                 candidate, action = prepare_player_turn(
                     answer, current["name"], state, levers_config, total_cost, voting)
             except (ValidationError, ValueError, OutputParserException) as exc:
@@ -348,8 +342,7 @@ class NegotiationEngine:
                         "При сомнении в корректности действия оставь списки пустыми и изложи публичную позицию. "
                         + ownership
                         + ("На голосовании меняются только speech и vote.\n" if voting else "Вне голосования vote=none.\n")
-                        + player_turn_examples(state["player_ids"], contract_levers, voting, current["name"],
-                                               allow_abstain=allow_abstain))))
+                        + player_turn_examples(state["player_ids"], contract_levers, voting, current["name"]))))
                     continue
                 if questionnaire_speech:
                     speech = self._reserve_speech(current)
@@ -952,9 +945,8 @@ class NegotiationEngine:
         num_players = len(players)
         total_money, deficit = project_funding(state, total_cost)
         session = getattr(self, "session", None)
-        majority_threshold = num_players if session is not None else (num_players // 2) + 1
-        questionnaire_vote = session is not None
-        budget_closed = deficit <= (0 if questionnaire_vote else 100_000.0)
+        majority_threshold = (num_players // 2) + 1
+        budget_closed = deficit <= 0
 
         voting_records = []
 
@@ -976,33 +968,31 @@ class NegotiationEngine:
             )
 
             deficit_info = f"Текущий статус бюджета проекта: {'✅ ПОЛНОСТЬЮ ЗАКРЫТ' if budget_closed else '⚠️ ДЕФИЦИТ ' + format_money(deficit)}. "
-            voting_rule = ("При полной смете и выполнении ключевых условий анкеты реши, "
-                           "достаточен ли компромисс для твоей стороны. При дефиците или нарушении "
-                           "обязательного условия голосуй ПРОТИВ. "
-                           if questionnaire_vote else
-                           "Прими взвешенное решение: если компромисс приемлем, допустимо голосовать ЗА или ВОЗДЕРЖАЛСЯ. ")
+            voting_rule = (
+                "Оцени, приемлем ли итоговый компромисс для твоей стороны с учётом текста протокола, "
+                "чек-листа и красных линий анкеты. Допустимо голосовать ЗА (for), ПРОТИВ (against) "
+                "или ВОЗДЕРЖАЛСЯ (abstain). Дефицит сметы не требует автоматического голоса против, "
+                "но влияет на сроки и исполнение проекта. "
+            )
             system_message = (
-                "ИДЕТ ЭТАП 3: ФИНАЛЬНОЕ ПОИМЕННОЕ ГОЛОСОВАНИЕ ПО ПРОЕКТУ СОГЛАШЕНИЯ. "
-                "Оцени зафиксированный Проект Соглашения строго с точки зрения интересов и красных линий своей роли. "
+                "ИДЕТ ЭТАП 3: ФИНАЛЬНОЕ ПОИМЕННОЕ ГОЛОСОВАНИЕ ПО ПРОЕКТУ ПРОТОКОЛА. "
+                "Оцени зафиксированный проект протокола строго с точки зрения интересов и красных линий своей роли. "
                 f"{deficit_info}"
                 f"{voting_rule}"
-                "Не вспоминай эмоциональные споры из диалога — голосуй исключительно по тексту Соглашения и своему чек-листу! "
+                "Не вспоминай эмоциональные споры из диалога — голосуй исключительно по тексту протокола и своему чек-листу! "
                 "Верни структурированный голос в vote, обоснование — в speech. "
-                + (f"Соглашение принимается единогласно ({num_players} из {num_players}). " if session is not None else
-                   f"Соглашение принимается большинством голосов (не менее {majority_threshold} из {num_players}). ")
+                f"Протокол принимается большинством голосов (не менее {majority_threshold} из {num_players}), "
+                "даже при остаточном дефиците сметы; дефицит фиксируется и учитывается в модели последствий."
             )
-            if not questionnaire_vote:
-                system_message += "Дефицит бюджета (при наличии) фиксируется в протоколе для покрытия из резервных фондов."
 
             if session is not None:
                 prompt += "\n\nПрогноз по протоколу:\n" + session.forecast_context()
-            if not questionnaire_vote:
+            else:
                 prompt += "\n\n" + await self._rag_context(speaker, current["profile"], history, 3, retrieve=False)
 
             forced_against = None
-            if questionnaire_vote:
-                objections = ([f"до полной сметы не хватает {format_money(deficit)}"] if not budget_closed else
-                              session.vote_objections(current["profile"]["id"], state))
+            if session is not None:
+                objections = session.vote_objections(current["profile"]["id"], state)
                 if objections:
                     forced_against = "Голосую против. В проекте " + ", ".join(objections) + "."
             answer, action = await self._structured_turn(
@@ -1038,7 +1028,7 @@ class NegotiationEngine:
         votes_for = sum(1 for v in voting_records if v["vote"] == "ЗА")
         votes_against = sum(1 for v in voting_records if v["vote"] == "ПРОТИВ")
         votes_abstain = sum(1 for v in voting_records if v["vote"] == "ВОЗДЕРЖАЛСЯ")
-        protocol_passed = votes_for >= majority_threshold and (budget_closed or not questionnaire_vote)
+        protocol_passed = votes_for >= majority_threshold
 
         voting_summary = {
             "records": voting_records,

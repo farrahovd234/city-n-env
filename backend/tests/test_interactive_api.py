@@ -79,7 +79,9 @@ class InteractiveAPITests(unittest.IsolatedAsyncioTestCase):
                 second_turn_event.set()
             condition = {"city_administration": "water_supply", "environmental_ngo": "open_sensors"}.get(role)
             conditions = [{"lever_id": condition, "value_json": "true"}] if condition else []
-            vote = "against" if not accepted and role == "industrial_holding" else "for"
+            vote = ("against"
+                    if not accepted and role in {"industrial_holding", "regional_government", "city_residents"}
+                    else "for")
             return player_turn_reply(role, speech=f"Выступление {turn} стороны {role}.",
                                      voting=voting, vote=vote, conditions=conditions)
 
@@ -232,7 +234,7 @@ class InteractiveAPITests(unittest.IsolatedAsyncioTestCase):
                     failed = await self.wait_for(lambda view: view["status"] == "failed")
                     self.assertEqual(failed["error"]["code"], "RESULT_FAILED")
                     self.assertIsNone(failed["result"])
-                    self.assertEqual(failed["vote_summary"]["for"], 4)
+                    self.assertEqual(failed["vote_summary"]["for"], 2)
                 else:
                     final = await self.wait_for(lambda view: view["status"] == "completed")
 
@@ -245,10 +247,10 @@ class InteractiveAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([msg["phase"] for msg in final["messages"]],
                          ["positions"] * 5 + ["negotiation"] * 5 + ["amendments"] * 5)
         self.assertEqual(final["protocol_status"], "accepted" if accepted else "rejected")
-        self.assertEqual(final["vote_summary"]["for"], 5 if accepted else 4)
+        self.assertEqual(final["vote_summary"]["for"], 5 if accepted else 2)
         self.assertEqual(final["result"]["basis"], "accepted_protocol" if accepted else "no_agreement")
         self.assertEqual(final["result"]["outcome_title"], "Открытая река" if accepted else "Каждый сам за себя")
-        self.assertEqual(final["result"]["model_version"], 3)
+        self.assertEqual(final["result"]["model_version"], 4)
         self.assertEqual(final["result"]["financial_load"][0]["committed_rub"], 30_000_000)
         self.assertEqual(final["result"]["executed_rub"], 270_000_000 if accepted else 0)
         self.assertEqual(len(final["result"]["indicators"]), 5)

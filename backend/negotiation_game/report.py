@@ -231,10 +231,11 @@ def render_voter_checklist(speaker: str, profile: dict, state: dict, levers_conf
     financial_line = (f"Доля в управлении: {my_share:g}% (минимум: {attrs.get('min_share', 0):g}%)."
                       if limit is None else f"Доступно на взнос с учётом анкеты: {format_money(limit)}.")
     deficit_info = "✅ ПОЛНОСТЬЮ ЗАКРЫТ (100% средств обеспечено)"
-    if deficit > (100_000.0 if limit is None else 0):
-        deficit_info = f"⚠️ ДЕФИЦИТ {format_money(deficit)}"
-        if limit is None:
-            deficit_info += " (Принятие с дефицитом допустимо большинством голосов, покрытие ляжет на резервные фонды)"
+    if deficit > 0:
+        deficit_info = (
+            f"⚠️ ДЕФИЦИТ {format_money(deficit)} "
+            "(принятие с дефицитом допустимо большинством голосов, но влияет на сроки и исполнение проекта)"
+        )
 
     lines = [
         f"🎯 ПЕРСОНАЛЬНЫЙ ЧЕК-ЛИСТ ДЛЯ СТОРОНЫ: @{speaker}",
@@ -267,7 +268,7 @@ def render_voter_checklist(speaker: str, profile: dict, state: dict, levers_conf
             else:
                 lines.append(f"   - {d.get('title')}: {st_str}")
         if limit is None:
-            lines.append("   💡 Если второстепенные пожелания не удовлетворены, но твои главные красные линии соблюдены и бюджет закрыт — прояви конструктивную позицию и готовность к компромиссу (допустимо голосовать ЗА или ВОЗДЕРЖАЛСЯ).")
+            lines.append("   💡 Если второстепенные пожелания не удовлетворены, но твои главные красные линии соблюдены — прояви конструктивную позицию и готовность к компромиссу (допустимо голосовать ЗА или ВОЗДЕРЖАЛСЯ).")
 
     red_lines = ("сверь зафиксированные условия с анкетой и индивидуальной инструкцией"
                  if limit is not None else
@@ -431,38 +432,31 @@ def render_dialogue(history, state, voting_summary, total_cost, levers_config):
     quorum = voting_summary.get("quorum", 5)
     majority_threshold = voting_summary.get("majority_threshold", (quorum // 2) + 1)
     deficit = voting_summary.get("deficit", deficit)
-    budget_closed = voting_summary.get("budget_closed", deficit <= 100_000.0)
-    questionnaires = questionnaire_game(state)
-
+    budget_closed = voting_summary.get("budget_closed", deficit <= 0)
     lines.append("\n---\n## 📜 ИТОГОВЫЙ ПРОТОКОЛ ОБЩЕСТВЕННЫХ СЛУШАНИЙ ГОРОДА N\n")
     if passed:
-        verdict = "ЕДИНОГЛАСНО" if questionnaires else "БОЛЬШИНСТВОМ ГОЛОСОВ"
+        verdict = "ЕДИНОГЛАСНО" if votes_for == quorum else "БОЛЬШИНСТВОМ ГОЛОСОВ"
         lines.append(f"🎉 **СТАТУС: ПРОТОКОЛ ПРИНЯТ {verdict}!**\n")
     else:
         lines.append("❌ **СТАТУС: ПРОТОКОЛ НЕ ПРИНЯТ!**\n")
-    threshold = "Для принятия" if questionnaires else "Порог большинства"
-    votes = f"* **Итоги голосования:** За: **{votes_for}**, Против: **{votes_against}**"
-    if not questionnaires:
-        votes += f", Воздержались: **{votes_abstain}**"
+    votes = f"* **Итоги голосования:** За: **{votes_for}**, Против: **{votes_against}**, Воздержались: **{votes_abstain}**"
     lines.append(
-        f"{votes} ({threshold}: {majority_threshold} из {quorum})\n"
+        f"{votes} (Порог большинства: {majority_threshold} из {quorum})\n"
         f"* **Финансирование:** {format_money(total_money)} из {format_money(total_cost)} ({((total_money/total_cost)*100) if total_cost else 0:.1f}% от целевой суммы)\n"
     )
     if passed:
         if not budget_closed:
             lines.append(
-                f"> ⚠️ **Примечание по финансированию:** Проект принят при наличии остаточного дефицита в размере {format_money(deficit)}. "
-                f"Недостающие средства подлежат согласованию отдельным протоколом из резервных фондов или дополнительных источников.\n"
+                f"> ⚠️ **Примечание по финансированию:** Протокол принят при наличии остаточного дефицита в размере {format_money(deficit)}. "
+                f"Дефицит передаётся в модель последствий и влияет на исполнение обязательств и срок ввода очистных.\n"
             )
     else:
-        reasons = []
-        if votes_for < majority_threshold:
-            missing_votes = "нужное число голосов" if questionnaires else "большинство голосов"
-            reasons.append(f"не набрано {missing_votes} (За: {votes_for}, необходимо: {majority_threshold})")
-        if not budget_closed:
-            reasons.append(f"не закрыт дефицит бюджета проекта ({format_money(deficit)})")
-        reason_str = "; ".join(reasons) if reasons else "несогласованность ключевых условий"
-        lines.append(f"* **Причина отклонения:** {reason_str}.\n")
+        reason = (
+            f"не набрано большинство голосов (За: {votes_for}, необходимо: {majority_threshold})"
+            if votes_for < majority_threshold
+            else "несогласованность ключевых условий"
+        )
+        lines.append(f"* **Причина отклонения:** {reason}.\n")
 
     lines.append("### 1. Согласованный финансовый план:")
     lines.append("| Участник | Согласованный взнос | Доля в проекте |")

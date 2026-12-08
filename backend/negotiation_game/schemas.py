@@ -178,8 +178,7 @@ class PlayerTurnInput(TurnSchema):
 
 
 def player_turn_tool_schema(player_ids: dict, voting: bool = False,
-                            levers_config: list[dict] | None = None, speaker: str | None = None,
-                            *, allow_abstain: bool = True) -> dict:
+                            levers_config: list[dict] | None = None, speaker: str | None = None) -> dict:
     """Транспортная схема; внутренний PlayerTurn проверяется после нормализации.
 
     Два варианта требования разделены для генератора. Игровые проверки остаются
@@ -217,7 +216,7 @@ def player_turn_tool_schema(player_ids: dict, voting: bool = False,
         fields["addressed_to"]["enum"] = ["everyone"]
         for name in ("own_conditions", "pledge_demands", "condition_demands", "responses", "withdrawn_demands"):
             fields[name]["maxItems"] = 0
-        fields["vote"] = {"type": "string", "enum": ["for", "against"] + (["abstain"] if allow_abstain else [])}
+        fields["vote"] = {"type": "string", "enum": ["for", "against", "abstain"]}
     else:
         fields["vote"] = {"type": "string", "enum": ["none"]}
     return schema
@@ -339,7 +338,7 @@ def normalize_player_turn(payload: dict, player_ids: dict,
 
 
 def player_turn_examples(player_ids: dict, levers_config: list[dict], voting: bool,
-                         speaker: str | None = None, *, allow_abstain: bool = True) -> str:
+                         speaker: str | None = None) -> str:
     """Полные образцы синтаксиса, не готовые решения за участника."""
     empty = {"speech": "Публичная позиция участника.",
              "own_contribution": {"action": "unchanged", "amount_millions": 0},
@@ -347,7 +346,7 @@ def player_turn_examples(player_ids: dict, levers_config: list[dict], voting: bo
              "responses": [], "withdrawn_demands": [],
              "addressed_to": "everyone", "vote": "none"}
     if voting:
-        empty["vote"] = "abstain" if allow_abstain else "against"
+        empty["vote"] = "abstain"
     examples = {"голосование" if voting else "без действий": empty}
     if not voting:
         target = next((pid for pid, name in player_ids.items() if name != speaker), None)

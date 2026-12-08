@@ -42,7 +42,7 @@ def rejected_vote_reply(request):
         role,
         speech=f"Позиция стороны {role}.",
         voting=is_voting_request(body),
-        vote="against" if role == "industrial_holding" else "for",
+        vote="against" if role in {"industrial_holding", "regional_government", "city_residents"} else "for",
     )
 
 
@@ -124,7 +124,7 @@ class SessionStorageTests(unittest.IsolatedAsyncioTestCase):
             await self.play_to_vote_close()
             failed = await self.wait_for(lambda state: state["status"] == "failed")
             self.assertEqual(failed["error"]["code"], "RESULT_FAILED")
-            self.assertEqual(failed["vote_summary"]["for"], 4)
+            self.assertEqual(failed["vote_summary"]["for"], 2)
             self.assertIsNone(failed["result"])
             self.assertEqual(failed["available_actions"], ["retry_result"])
             too_early = await self.post(f"{self.path}/retry-result")
