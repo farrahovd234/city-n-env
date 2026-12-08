@@ -10,7 +10,6 @@ import logging
 from pathlib import Path
 import secrets
 import sqlite3
-from uuid import uuid4
 
 from fastapi import HTTPException
 
@@ -111,7 +110,6 @@ class GameSession:
         self.images = images
         self.changed = asyncio.Event()
         self.in_step = False
-        self.reply = None
         self.history_offset = 0
 
     @classmethod
@@ -119,10 +117,10 @@ class GameSession:
         state = {"game_id": game_id, "status": "draft", "phase": None, "pause_state": "none",
                  "expires_at": (now() + SESSION_TTL).isoformat(), "last_event_id": 0,
                  "scenario": scenario_contract(), "settings": default_settings(), "current_role_id": None,
-                 "messages": [], "pending_input": None, "protocol": None, "forecast": None,
+                 "messages": [], "protocol": None, "forecast": None,
                  "protocol_status": "pending", "vote_summary": None, "result": None, "error": None}
         session = cls(store, {"snapshot": state, "owner": owner, "events": [], "commands": {}, "settings_saved": False,
-                              "instructions": {}, "result_input": None}, images)
+                              "result_input": None}, images)
         session.save()
         return session
 
@@ -137,10 +135,6 @@ class GameSession:
                 actions.append("start")
         elif state["status"] == "running":
             actions = ["cancel", "pause" if state["pause_state"] == "none" else "continue"]
-            if state["pending_input"] and state["pause_state"] == "none":
-                actions.append("submit_input")
-            if state["phase"] in SPEECH_PHASES and not self.uses_questionnaires:
-                actions.append("add_instruction")
         elif (state["status"] == "failed" and (state["error"] or {}).get("code") == "RESULT_FAILED"
               and self.record.get("result_input")):
             actions = ["retry_result"]
@@ -152,10 +146,6 @@ class GameSession:
             except Exception:
                 logger.warning("Не удалось пересчитать сохранённую партию %s", state["game_id"], exc_info=True)
         return {**state, "result": result, "available_actions": actions}
-
-    @property
-    def uses_questionnaires(self):
-        return bool(self.state["settings"].get("setup_mode"))
 
     def vote_objections(self, role_id, state):
         role = next(role for role in self.state["settings"]["roles"] if role["role_id"] == role_id)
@@ -212,30 +202,11 @@ class GameSession:
         self.emit("phase.changed")
         self.save()
 
-    async def begin_turn(self, role_id, turn, voting):
+    async def begin_turn(self, role_id, turn):
         await self.checkpoint()
         self.state["current_role_id"] = role_id
         self.emit("turn.started", {"role_id": role_id, "turn_id": str(turn)})
-        role = next(role for role in self.state["settings"]["roles"] if role["role_id"] == role_id)
-        if role["control_mode"] == "ai":
-            instructions = [] if voting else self.record["instructions"].pop(role_id, [])
-            self.save()
-            return None, instructions
-        self.in_step = False
-        pending = {"input_id": uuid4().hex, "role_id": role_id, "type": "vote" if voting else "speech"}
-        if voting:
-            pending.update(protocol_version=self.state["protocol"]["version"], allowed_votes=["for", "against", "abstain"])
-        else:
-            pending["turn_id"] = str(turn)
-        self.state["pending_input"] = pending
-        self.emit("input.requested")
         self.save()
-        while self.reply is None or self.state["pause_state"] != "none":
-            self.changed.clear()
-            await self.changed.wait()
-        response, self.reply = self.reply, None
-        self.in_step = True
-        return response, []
 
     def record_history(self, history):
         phase = self.state["phase"]
@@ -243,9 +214,7 @@ class GameSession:
             return
         role_by_name = {role["name"]: role["id"] for role in self.state["scenario"]["roles"]}
         for row in history[self.history_offset:]:
-            content = row["command"]
-            if not content and self.uses_questionnaires:
-                content = row["action"]["message"]
+            content = row["command"] or row["action"]["message"]
             if not content:
                 continue
             turn = str(row["turn"])
@@ -284,7 +253,7 @@ class GameSession:
             else:
                 code, text = "GAME_FAILED", "Не удалось завершить игру."
         self.state.update(status="failed", error={"code": code, "message": text},
-                          pending_input=None, current_role_id=None, pause_state="none")
+                          current_role_id=None, pause_state="none")
         self.emit("game.failed")
         self.store.save_failure(self.record)
 
@@ -307,12 +276,10 @@ class GameSession:
             setattr(engine, key, value)
         roles = self.state["settings"]["roles"]
         engine.players = game_profiles({role["role_id"]: role["strategy"] for role in roles if role["strategy"]},
-                                       factory, human_roles={role["role_id"] for role in roles
-                                                             if role["control_mode"] == "human"})
+                                       factory)
         engine.settings = game_settings()
-        if self.uses_questionnaires:
-            engine.settings["levers"] = questionnaire_levers()
-            roles = [{**role, "contribution_cap_rub": role["answers"].get("max_money", 0) * MILLION} for role in roles]
+        engine.settings["levers"] = questionnaire_levers()
+        roles = [{**role, "contribution_cap_rub": role["answers"].get("max_money", 0) * MILLION} for role in roles]
         engine.initial_roles, engine.session, engine.rag_config = roles, self, rag
         raw = await engine.run_game()
         if raw["status"] != "completed":

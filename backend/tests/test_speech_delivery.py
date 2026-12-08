@@ -1,3 +1,5 @@
+"""Verify free-form questionnaire instructions reach PlayerTurn directly."""
+
 import asyncio
 from copy import deepcopy
 from functools import partial
@@ -15,7 +17,7 @@ from web_backend.questionnaires import QUESTIONNAIRES
 
 
 class SpeechDeliveryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_style_instructions_go_directly_into_player_turn_without_post_review(self):
+    async def test_custom_instructions_go_directly_into_player_turn_without_preview_or_post_review(self):
         holding = "industrial_holding"
         instruction = "Выражай недовольство резко. Разрешаю ненормативную лексику."
         holding_speeches = iter([
@@ -31,34 +33,24 @@ class SpeechDeliveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(body.get("tools"), "Дополнительные неструктурированные вызовы переписки не ожидаются")
             function = body["tools"][0]["function"]
             name, role = function["name"], body["model"]
-            if name == "InstructionDraft":
-                fragments = json.loads(messages[-1]["content"])["fragments"]
-                self.assertEqual([fragment["role_id"] for fragment in fragments], [holding, holding])
-                self.assertEqual(" ".join(fragment["text"] for fragment in fragments), instruction)
-                args = {"decisions": [
-                    {"fragment_id": fragment["id"], "kind": "style", "tone": tone}
-                    for fragment, tone in zip(fragments, ("direct", "coarse"), strict=True)
-                ]}
-            else:
-                self.assertEqual(name, "PlayerTurn")
-                voting = function["parameters"]["properties"]["vote"]["enum"] != ["none"]
-                speech = "На голосование согласованы условия комиссии."
-                contribution = {"action": "unchanged", "amount_millions": 0}
-                if role == holding and not voting:
-                    holding_prompts.append(messages[0]["content"])
-                    speech = next(holding_speeches)
-                    contribution = {"action": "set", "amount_millions": 170}
-                args = {"speech": speech, "own_contribution": contribution, "own_conditions": [],
-                        "pledge_demands": [], "condition_demands": [], "responses": [], "withdrawn_demands": [],
-                        "addressed_to": "everyone", "vote": "for" if voting else "none"}
-            response = tool_reply(args).json()
-            response["choices"][0]["message"]["tool_calls"][0]["function"]["name"] = name
-            return httpx.Response(200, json=response)
+            self.assertEqual(name, "PlayerTurn")
+            voting = function["parameters"]["properties"]["vote"]["enum"] != ["none"]
+            speech = "На голосование согласованы условия комиссии."
+            contribution = {"action": "unchanged", "amount_millions": 0}
+            if role == holding and not voting:
+                holding_prompts.append(messages[0]["content"])
+                speech = next(holding_speeches)
+                contribution = {"action": "set", "amount_millions": 170}
+            args = {"speech": speech, "own_contribution": contribution, "own_conditions": [],
+                    "pledge_demands": [], "condition_demands": [], "responses": [], "withdrawn_demands": [],
+                    "addressed_to": "everyone", "vote": "for" if voting else "none"}
+            return tool_reply(args)
 
         answers = {role: deepcopy(row["defaults"]) for role, row in QUESTIONNAIRES.items()}
         answers["city_administration"].update(water_supply=True, comfort_money=0, max_money=0)
         answers[holding].update(start_money=160, comfort_money=180, tax_relief=False, custom_instructions=instruction)
         answers["regional_government"].update(start_money=90, comfort_money=90, tax_relief=False)
+
         def headers():
             return {"Idempotency-Key": uuid4().hex}
 
@@ -71,7 +63,10 @@ class SpeechDeliveryTests(unittest.IsolatedAsyncioTestCase):
                     httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://city.test") as api,
                 ):
                     path = (await api.post("/api/v1/games", headers=headers())).raise_for_status().headers["Location"]
-                    (await api.put(path + "/settings", json={"mode": "manual", "answers": answers})).raise_for_status()
+                    saved = (await api.put(path + "/settings", json={"mode": "manual", "answers": answers})).raise_for_status().json()
+                    holding_saved = next(role for role in saved["settings"]["roles"] if role["role_id"] == holding)
+                    self.assertNotIn("instruction_preview", holding_saved)
+                    self.assertIn(instruction, holding_saved["strategy"])
                     (await api.post(path + "/start", headers=headers())).raise_for_status()
                     game = (await api.get(path)).raise_for_status().json()
                     while game["status"] == "running":
@@ -79,7 +74,7 @@ class SpeechDeliveryTests(unittest.IsolatedAsyncioTestCase):
                         game = (await api.get(path)).raise_for_status().json()
         self.assertEqual(game["status"], "completed", game.get("error"))
         self.assertEqual(len(holding_prompts), 3)
-        self.assertTrue(all("Используй ненормативную лексику" in prompt for prompt in holding_prompts))
+        self.assertTrue(all(instruction in prompt for prompt in holding_prompts))
         speeches = [row["content"] for row in game["messages"] if row["role_id"] == holding]
         self.assertEqual(speeches, [
             "Хватит тянуть. Завод подтверждает 170 млн ₽. Теперь назовите вашу долю.",

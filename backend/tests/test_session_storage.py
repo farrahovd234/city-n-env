@@ -2,15 +2,17 @@
 
 import asyncio
 from contextlib import AsyncExitStack, contextmanager
+from functools import partial
 import json
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
 
+from test_web_api import PAUSE, fixture_model, is_voting_request, player_turn_reply
 from web_backend.app import create_app
 
 
@@ -31,24 +33,35 @@ def fail_writes_when(predicate):
         yield
 
 
+def rejected_vote_reply(request):
+    body = json.loads(request.content)
+    role = body["model"]
+    return player_turn_reply(
+        role,
+        speech=f"Позиция стороны {role}.",
+        voting=is_voting_request(body),
+        vote="against" if role == "industrial_holding" else "for",
+    )
+
+
 class SessionStorageTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.runs = self.enterContext(tempfile.TemporaryDirectory())
         self.app_context = await self.enterAsyncContext(AsyncExitStack())
+        self.provider = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.MockTransport(rejected_vote_reply)))
         self.cookies = None
         await self.open_app()
         draft = (await self.post("/api/v1/games")).raise_for_status().json()
         self.path = f"/api/v1/games/{draft['game_id']}"
-        roles = [{**role, "control_mode": "human"} for role in draft["settings"]["roles"]]
-        for role in roles:
-            role.pop("spent_on_conditions_rub")
-        (await self.api.put(f"{self.path}/settings", json={"roles": roles})).raise_for_status()
+        (await self.api.put(f"{self.path}/settings", json={"mode": "automatic"})).raise_for_status()
 
     async def open_app(self):
-        def no_model(*_):
-            self.fail("Human roles must not request a model")
-
-        self.app = create_app(runs_dir=self.runs, images=False, embedding_base_url="", model_factory=no_model)
+        self.app = create_app(
+            runs_dir=self.runs,
+            images=False,
+            embedding_base_url="",
+            model_factory=partial(fixture_model, self.provider),
+        )
         self.transport = httpx.ASGITransport(app=self.app, raise_app_exceptions=False)
         self.api = await self.app_context.enter_async_context(httpx.AsyncClient(
             transport=self.transport, base_url="http://city.test", cookies=self.cookies,
@@ -62,30 +75,24 @@ class SessionStorageTests(unittest.IsolatedAsyncioTestCase):
         return (await self.api.get(self.path)).raise_for_status().json()
 
     async def wait_for(self, condition):
-        for _ in range(100):
+        for _ in range(300):
             state = await self.snapshot()
             if condition(state):
                 return state
-            await asyncio.sleep(0.01)
+            await PAUSE(0.01)
         self.fail(f"Last status: {state['status']}, phase: {state['phase']}, error: {state['error']}")
 
     async def play_to_vote_close(self):
-        (await self.post(f"{self.path}/start")).raise_for_status()
-        previous = None
-        for index in range(20):
-            state = await self.wait_for(lambda view: view["pending_input"] and view["pending_input"]["input_id"] != previous)
-            previous = state["pending_input"]["input_id"]
-            if index < 15:
-                body = {"type": "speech", "content": f"Выступление {index + 1}"}
-            else:
-                body = {"type": "vote", "vote": "against" if index == 16 else "for"}
-            (await self.post(f"{self.path}/inputs/{previous}", body)).raise_for_status()
+        with patch("negotiation_game.engine.asyncio.sleep", new=AsyncMock()):
+            (await self.post(f"{self.path}/start")).raise_for_status()
+            await self.wait_for(lambda state: state["status"] in {"failed", "completed"})
 
     async def test_polling_stops_at_failure_when_background_progress_cannot_be_saved(self):
         def no_progress(record):
             return record["events"][-1]["type"] != "phase.changed"
 
-        with fail_writes_when(no_progress), self.assertLogs("web_backend.sessions", level="ERROR"):
+        with fail_writes_when(no_progress), self.assertLogs("web_backend.sessions", level="ERROR"), \
+             patch("negotiation_game.engine.asyncio.sleep", new=AsyncMock()):
             started = (await self.post(f"{self.path}/start")).raise_for_status().json()
             failed = await self.wait_for(lambda state: state["status"] == "failed")
             self.assertEqual(failed["error"]["code"], "GAME_FAILED")

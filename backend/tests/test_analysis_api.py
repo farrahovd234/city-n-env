@@ -1,17 +1,21 @@
 """Checks for the owner-only role analysis of a completed game."""
 
 import asyncio
+from copy import deepcopy
 from functools import partial
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
 
-from test_web_api import fixture_model
+from test_web_api import PAUSE, fixture_model, is_voting_request, player_turn_reply
 from web_backend.app import create_app
+from web_backend.questionnaires import QUESTIONNAIRES
+from web_backend.sessions import SessionStore
 
 
 MOVE_QUOTE = "Готовы выделить 30 млн ₽ на реконструкцию"
@@ -29,8 +33,9 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
+        self.runs = Path(directory.name)
         provider = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.MockTransport(self.reply)))
-        app = create_app(runs_dir=Path(directory.name), images=False, embedding_base_url="",
+        app = create_app(runs_dir=self.runs, images=False, embedding_base_url="",
                          model_factory=partial(fixture_model, provider), game_options={"request_timeout_seconds": 6})
         self.transport = httpx.ASGITransport(app=app)
         self.api = await self.enterAsyncContext(httpx.AsyncClient(transport=self.transport, base_url="http://city.test"))
@@ -40,6 +45,7 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
         self.draft = created.json()
         self.path = f"/api/v1/games/{self.draft['game_id']}"
         self.role_id = self.draft["scenario"]["role_order"][0]
+        self.speeches = []
         self.provider_payloads = []
         self.replies_by_move = {}
         self.slow_moves = set()
@@ -58,6 +64,14 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
 
     async def reply(self, request):
         body = json.loads(request.content)
+        function = body["tools"][0]["function"]
+        name = function["name"]
+        if name == "PlayerTurn":
+            role = body["model"]
+            voting = is_voting_request(body)
+            speech = "Голосую за." if voting else (self.speeches.pop(0) if self.speeches else POSITION_TEXT)
+            return player_turn_reply(role, speech=speech, voting=voting)
+
         payload = json.loads(body["messages"][-1]["content"])
         self.provider_payloads.append(payload)
         target = payload["target_move_id"]
@@ -73,7 +87,6 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
                            "verdict": "keep", "next_reply": "", "strategy_excerpt": "", "suggested_strategy": ""}
         if model_reply is None:
             return httpx.Response(503, json={"error": {"message": "fixture outage"}})
-        name = body["tools"][0]["function"]["name"]
         return httpx.Response(200, json={"id": "fixture", "object": "chat.completion", "created": 0,
             "model": "fixture", "choices": [{"index": 0, "finish_reason": "tool_calls",
                 "message": {"role": "assistant", "content": None, "tool_calls": [
@@ -89,27 +102,18 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
                 if condition(game):
                     return game
                 self.assertNotIn(game["status"], {"failed", "cancelled"}, game["error"])
-                await asyncio.sleep(0.01)
+                await PAUSE(0.01)
 
     async def complete_game(self, speeches=None):
-        roles = [{"role_id": role_id, "control_mode": "human", "pledged_rub": 0, "conditions": {},
-                  "strategy": STRATEGY if role_id == self.role_id else None}
-                 for role_id in self.draft["scenario"]["role_order"]]
-        saved = await self.api.put(self.path + "/settings", json={"roles": roles})
+        answers = {role_id: deepcopy(row["defaults"]) for role_id, row in QUESTIONNAIRES.items()}
+        answers[self.role_id]["custom_instructions"] = STRATEGY
+        self.speeches = list(speeches if speeches is not None else [MOVE_TEXT, REACTION_TEXT, *([POSITION_TEXT] * 13)])
+        saved = await self.api.put(self.path + "/settings", json={"mode": "manual", "answers": answers})
         self.assertEqual(saved.status_code, 200, saved.text)
-        started = await self.api.post(self.path + "/start", headers=self.key())
-        self.assertEqual(started.status_code, 200, started.text)
-        previous = None
-        if speeches is None:
-            speeches = [MOVE_TEXT, REACTION_TEXT, *([POSITION_TEXT] * 13)]
-        inputs = [{"type": "speech", "content": speech} for speech in speeches]
-        inputs += [{"type": "vote", "vote": "for"}] * 5
-        for entry in inputs:
-            state = await self.wait_for(lambda game: game["pending_input"] and game["pending_input"]["input_id"] != previous)
-            previous = state["pending_input"]["input_id"]
-            accepted = await self.api.post(f"{self.path}/inputs/{previous}", headers=self.key(), json=entry)
-            self.assertEqual(accepted.status_code, 200, accepted.text)
-        return await self.wait_for(lambda game: game["status"] == "completed")
+        with patch("negotiation_game.engine.asyncio.sleep", new=AsyncMock()):
+            started = await self.api.post(self.path + "/start", headers=self.key())
+            self.assertEqual(started.status_code, 200, started.text)
+            return await self.wait_for(lambda game: game["status"] == "completed")
 
     async def analyze(self, *, role_id=None, client=None, message_ids=None, complete_from_journal=False):
         body = {"role_id": role_id or self.role_id}
@@ -130,7 +134,7 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
                          analysis["message_ids"])
         self.assertEqual({payload["target_move_id"] for payload in self.provider_payloads}, {"1", "6", "11"})
         for payload in self.provider_payloads:
-            self.assertEqual(payload["strategy"], STRATEGY)
+            self.assertIn(STRATEGY, payload["strategy"])
             self.assertEqual(payload["messages"], completed["messages"])
         self.assertEqual(analysis["role_id"], self.role_id)
         self.assertEqual(analysis["references"], [{"message_id": "1", "quote": MOVE_TEXT},
@@ -175,9 +179,12 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
     async def test_final_retry_can_review_a_copied_speech_from_the_journal(self):
         copied = ("Заморозить тарифы и разделить ответственность — это основа доверия. "
                   "Наш вклад — не более 30 млн, остальное за счёт региона и холдинга.")
-        speeches = [copied, *([POSITION_TEXT] * 13),
-                    f"{copied} Открытые датчики 24/7 — обязательно."]
-        await self.complete_game(speeches)
+        completed = await self.complete_game([copied, *([POSITION_TEXT] * 14)])
+        # Inject a copied speech into the stored journal to exercise analysis fallback directly.
+        store = SessionStore(self.runs)
+        record = store.get(completed["game_id"])
+        record["snapshot"]["messages"][-1]["content"] = f"{copied} Открытые датчики 24/7 — обязательно."
+        store.save(record)
         self.replies_by_move["15"] = [None]
         response = await self.analyze(role_id="environmental_ngo", message_ids=["15"], complete_from_journal=True)
         self.assertEqual(response.status_code, 200, response.text)
@@ -203,7 +210,9 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
         review_path = f"{self.path}/analysis/questionnaire/{self.role_id}"
         self.assertEqual((await self.api.get(review_path)).status_code, 409)
         await self.complete_game()
-        self.assertEqual((await self.api.get(review_path)).json()["code"], "QUESTIONNAIRE_UNAVAILABLE")
+        review = await self.api.get(review_path)
+        self.assertEqual(review.status_code, 200, review.text)
+        self.assertTrue(review.json()["items"])
         async with httpx.AsyncClient(transport=self.transport, base_url="http://city.test") as stranger:
             denied = await self.analyze(client=stranger)
             self.assertEqual(denied.status_code, 404, denied.text)

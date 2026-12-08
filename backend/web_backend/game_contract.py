@@ -2,11 +2,10 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 from consequences_model import forecast
 from consequences_model.catalog import HORIZON_MONTHS, SUBSYSTEM_LABELS, TIMELINE_MONTHS
-from negotiation_game.delivery import InstructionPreview
 from negotiation_game.engine import _get_default_settings
 from negotiation_game.rules import is_owner
 
@@ -19,7 +18,6 @@ class RequestBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-Content = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=6000)]
 Answer = StrictBool | StrictInt | StrictStr
 SetupMode = Literal["manual", "automatic"]
 Vote = Literal["for", "against", "abstain"]
@@ -31,18 +29,6 @@ ROLE_LEVERS = {role["player_id"]: [lever for lever in LEVERS if is_owner(lever["
                for role in ROLES}
 
 
-class RoleSettings(RequestBody):
-    role_id: str
-    control_mode: Literal["ai", "human"]
-    pledged_rub: Annotated[StrictInt, Field(ge=0)]
-    conditions: dict[str, StrictBool | StrictInt | StrictStr]
-    strategy: Content | None = None
-
-
-class Settings(RequestBody):
-    roles: Annotated[list[RoleSettings], Field(min_length=5, max_length=5)]
-
-
 class ManualSettings(RequestBody):
     mode: Literal["manual"]
     answers: dict[str, dict[str, Answer]]
@@ -52,24 +38,7 @@ class AutomaticSettings(RequestBody):
     mode: Literal["automatic"]
 
 
-SetupSettings = Settings | Annotated[ManualSettings | AutomaticSettings, Field(discriminator="mode")]
-
-
-class Speech(RequestBody):
-    type: Literal["speech"]
-    content: Content
-
-
-class Ballot(RequestBody):
-    type: Literal["vote"]
-    vote: Vote
-
-
-ManualInput = Annotated[Speech | Ballot, Field(discriminator="type")]
-
-
-class Instruction(RequestBody):
-    content: Content
+SetupSettings = Annotated[ManualSettings | AutomaticSettings, Field(discriminator="mode")]
 
 
 class FieldError(BaseModel):
@@ -146,11 +115,13 @@ class Scenario(BaseModel):
     role_settings_schema: dict[str, RoleSettingsSchema]
 
 
-class SavedRoleSettings(RoleSettings):
+class SavedRoleSettings(BaseModel):
+    role_id: str
+    pledged_rub: Annotated[StrictInt, Field(ge=0)]
+    conditions: dict[str, StrictBool | StrictInt | StrictStr]
     strategy: str | None = None
     answers: dict[str, Answer] | None = Field(default=None, exclude_if=lambda value: value is None)
     spent_on_conditions_rub: int
-    instruction_preview: InstructionPreview | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SavedSettings(BaseModel):
@@ -169,21 +140,6 @@ class Message(BaseModel):
     phase: Phase
     content: str
     skipped: bool = Field(default=False, exclude_if=lambda value: not value)
-
-
-class SpeechRequest(BaseModel):
-    input_id: str
-    role_id: str
-    type: Literal["speech"]
-    turn_id: str
-
-
-class VoteRequest(BaseModel):
-    input_id: str
-    role_id: str
-    type: Literal["vote"]
-    protocol_version: int
-    allowed_votes: list[Vote]
 
 
 class Funding(BaseModel):
@@ -263,7 +219,6 @@ class GameSnapshot(BaseModel):
     settings: SavedSettings
     current_role_id: str | None
     messages: list[Message]
-    pending_input: Annotated[SpeechRequest | VoteRequest, Field(discriminator="type")] | None
     protocol: GameProtocol | None
     forecast: Projection | None
     protocol_status: Literal["pending", "accepted", "rejected"]
@@ -280,7 +235,7 @@ class MessageCreated(BaseModel):
 
 class StateChanged(BaseModel):
     event_id: int
-    type: Literal["settings.saved", "phase.changed", "turn.started", "input.requested", "input.resolved", "pause.changed",
+    type: Literal["settings.saved", "phase.changed", "turn.started", "pause.changed",
                   "vote.closed", "game.completed", "game.cancelled", "game.failed"]
     payload: dict
 
@@ -289,11 +244,6 @@ class EventPage(BaseModel):
     events: list[Annotated[MessageCreated | StateChanged, Field(discriminator="type")]]
     next_cursor: int
     has_more: bool
-
-
-class InstructionAccepted(BaseModel):
-    instruction_id: str
-    applies_to: Literal["next_unstarted_speech"]
 
 
 ERROR_RESPONSES = {status: {"model": ApiError} for status in (404, 409, 422)}
@@ -317,7 +267,7 @@ def scenario_contract() -> dict:
 
 
 def default_settings() -> dict:
-    return {"roles": [{"role_id": role_id, "control_mode": "ai", "pledged_rub": 0, "strategy": None,
+    return {"roles": [{"role_id": role_id, "pledged_rub": 0, "strategy": None,
                        "conditions": {lever["id"]: lever["default"] for lever in levers},
                        "spent_on_conditions_rub": 0} for role_id, levers in ROLE_LEVERS.items()]}
 
@@ -336,8 +286,6 @@ def spent_on_conditions(levers: list[dict], values: dict) -> int:
 
 
 def validate_setup_settings(settings: SetupSettings) -> tuple[dict, list]:
-    if isinstance(settings, Settings):
-        return validate_settings(settings)
     if isinstance(settings, AutomaticSettings):
         answers = {role_id: data["defaults"] for role_id, data in QUESTIONNAIRES.items()}
     else:
@@ -354,41 +302,11 @@ def validate_setup_settings(settings: SetupSettings) -> tuple[dict, list]:
         # Conditional offers remain open until the owner confirms them during negotiation.
         conditions = {lever["id"]: (values[lever["id"]] if lever["id"] not in CONDITIONAL_COMMITMENTS
                                     else lever["default"]) for lever in levers}
-        roles.append({"role_id": role_id, "control_mode": "ai", "answers": values,
+        roles.append({"role_id": role_id, "answers": values,
                       "conditions": conditions, "pledged_rub": values.get("start_money", 0) * MILLION,
                       "strategy": build_strategy(role_id, values, levers, role["budget_millions"]),
                       "spent_on_conditions_rub": spent_on_conditions(levers, conditions)})
     return {"setup_mode": settings.mode, "roles": roles}, []
-
-
-def validate_settings(settings: Settings) -> tuple[dict, list]:
-    schema = settings_schema()
-    roles = {}
-    errors = []
-    for index, role in enumerate(settings.roles):
-        path = ["roles", index]
-        if role.role_id not in schema or role.role_id in roles:
-            errors.append({"path": [*path, "role_id"], "message": "Укажите известную роль один раз."})
-            continue
-        definition = schema[role.role_id]
-        levers = {item["id"]: item for item in definition["conditions"]}
-        values = {lever_id: item["default"] for lever_id, item in levers.items()}
-        for lever_id, value in role.conditions.items():
-            item = levers.get(lever_id)
-            condition_path = [*path, "conditions", lever_id]
-            if item is None:
-                errors.append({"path": condition_path, "message": "Условие недоступно для этой роли."})
-            elif (type(value) is not {"boolean": bool, "integer": int, "string": str}[item["type"]]
-                  or ("allowed" in item and value not in item["allowed"])
-                  or (type(value) is int and not item.get("min_value", value) <= value <= item.get("max_value", value))):
-                errors.append({"path": condition_path, "message": "Недопустимое значение условия."})
-            else:
-                values[lever_id] = value
-        spent = spent_on_conditions(ROLE_LEVERS[role.role_id], values)
-        if role.pledged_rub > definition["pledged_rub_max"]:
-            errors.append({"path": [*path, "pledged_rub"], "message": "Взнос превышает бюджет роли."})
-        roles[role.role_id] = {**role.model_dump(), "conditions": values, "spent_on_conditions_rub": spent}
-    return {"roles": [roles[role_id] for role_id in schema if role_id in roles]}, errors
 
 
 def make_protocol(state: dict, levers: list[dict]) -> dict:

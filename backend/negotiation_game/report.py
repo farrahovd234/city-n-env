@@ -7,19 +7,6 @@
 from .rules import contribution_limit, is_owner, project_funding, questionnaire_game
 
 
-def render_partial_report(history, state, total_cost, levers_config, status, error=None) -> str:
-    """Промежуточный отчёт не объявляет протокол принятым или отклонённым."""
-    labels = {"running": "Игра выполняется", "failed": "Игра прервана из-за ошибки",
-              "cancelled": "Игра отменена"}
-    lines = ["# Промежуточный отчёт игры", "", f"**Статус: {labels[status]}**",
-             "Голосование не завершено. Итоговый результат не определён."]
-    if error:
-        lines.extend(["", f"Причина: {error}"])
-    lines.extend(["", "## Зафиксированное состояние", render_state(state, levers_config, total_cost),
-                  "", "## История выполненных ходов", render_history(history)])
-    return "\n".join(lines)
-
-
 def format_money(amount) -> str:
     if amount is None:
         return "—"

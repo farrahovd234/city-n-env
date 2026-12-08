@@ -870,8 +870,7 @@ a {
 }
 
 .question label,
-.question-option-group legend,
-.game-panel label {
+.question-option-group legend {
   font-size: var(--text-body);
   font-weight: 700;
   line-height: 21px;
@@ -881,8 +880,7 @@ a {
   overflow-wrap: anywhere;
 }
 
-.question-hint,
-.chosen-option {
+.question-hint {
   color: var(--muted);
   font-size: var(--text-body);
   line-height: 21px;
@@ -1344,36 +1342,6 @@ input[type="checkbox"] {
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid var(--line);
-}
-
-.game-panel {
-  display: grid;
-  gap: 12px;
-  padding: 16px 0;
-}
-
-.manual-input-panel {
-  padding: 18px;
-  border: 1px solid var(--ink);
-  background: var(--surface-alt);
-  width: 100%;
-}
-
-.manual-input-panel h2 {
-  font-size: var(--text-heading);
-  font-weight: 700;
-  text-transform: uppercase;
-}
-
-.menu-instruction-form {
-  padding: 10px 0 0;
-  border-top: 1px solid var(--line);
-  gap: 8px;
-}
-
-.menu-instruction-form label {
-  font-size: 12px;
-  text-transform: uppercase;
 }
 
 .action-btn-solid {
@@ -2021,64 +1989,6 @@ input[type="checkbox"] {
 
 .dialog-btn-primary:hover {
   background: #222222;
-}
-
-.instruction-preview-dialog {
-  width: min(660px, calc(100% - 32px));
-  max-height: calc(100dvh - 32px);
-  padding: clamp(14px, 4vw, 24px);
-  overflow: auto;
-}
-
-.instruction-preview-roles {
-  display: grid;
-  gap: 12px;
-  max-height: 48dvh;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  margin-top: 16px;
-  list-style: none;
-}
-
-.instruction-preview-role {
-  display: grid;
-  gap: 8px;
-  padding: 14px;
-  border: 1px solid var(--line);
-  font-size: var(--text-body);
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-
-.instruction-preview-role h3 {
-  font-size: var(--text-section);
-}
-
-.instruction-preview-guidance {
-  white-space: pre-line;
-}
-
-.instruction-preview-fragments {
-  display: grid;
-  gap: 8px;
-  list-style: none;
-}
-
-.instruction-preview-fragment {
-  padding: 8px 10px;
-  background: var(--surface);
-}
-
-.instruction-preview-status {
-  display: inline-block;
-  margin-bottom: 4px;
-  font-size: 13px;
-}
-
-.instruction-preview-status-warning {
-  padding: 0 4px;
-  background: var(--err-bg);
-  color: var(--err);
 }
 
 /* ==========================================================================

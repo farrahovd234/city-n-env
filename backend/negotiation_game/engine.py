@@ -13,26 +13,20 @@ from langchain_core.exceptions import OutputParserException
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from .delivery import (
-    InstructionPreview, prepare_instructions, strategy_with_preview, style_instructions,
-)
 from .schemas import (
     PlayerTurn, player_turn_tool_schema,
     normalize_player_turn, player_turn_examples, public_speech, repeats_position,
 )
 from .rules import prepare_player_turn, is_owner, project_funding, questionnaire_game
-from .run_store import RunStore
 from .report import (
     format_money,
     render_profile,
     render_player_levers,
-    render_calculator,
     render_state,
     render_draft_treaty,
     render_voter_checklist,
     render_history,
     render_dialogue,
-    render_partial_report,
 )
 
 DEFAULT_PROJECT_COST = 270_000_000.0  # 270 млн руб. по умолчанию
@@ -222,16 +216,7 @@ class NegotiationEngine:
         # Если модель не поддерживает tools, завершаем запуск с явной ошибкой.
         session = getattr(self, "session", None)
         if session is not None:
-            role_id = current["profile"]["id"]
-            response, instructions = await session.begin_turn(role_id, turn, voting)
-            if response is not None:
-                answer = PlayerTurn(speech=response.get("content", "Голос игрока принят."),
-                                    vote=response.get("vote"), own_contribution_millions=None,
-                                    own_levers={}, demands=[], responses=[], withdrawn_demands=[], addressed_to=None)
-                _, action = prepare_player_turn(answer, current["name"], state, levers_config, total_cost, voting)
-                return answer, action
-            if instructions:
-                messages = [*messages, HumanMessage(content="Инструкции игрока для этой роли:\n" + "\n".join(instructions))]
+            await session.begin_turn(current["profile"]["id"], turn)
         if forced_against is not None:
             answer = PlayerTurn(speech=forced_against, vote="against", own_contribution_millions=None,
                                 own_levers={}, demands=[], responses=[], withdrawn_demands=[], addressed_to=None)
@@ -239,8 +224,6 @@ class NegotiationEngine:
             return answer, action
         allow_abstain = "contribution_cap" not in state["players"][current["name"]]
         questionnaire_speech = not allow_abstain and not voting
-        role_id = current["profile"]["id"]
-        preview = self._instruction_previews.get(role_id) if questionnaire_speech else None
         voting_choices = "for/against/abstain" if allow_abstain else "for/against"
         llm = current["llm"]
         timeout = float(getattr(self, "request_timeout_seconds", 60))
@@ -315,12 +298,9 @@ class NegotiationEngine:
         if rules:
             role += "\nРЕГЛАМЕНТ ЗАСЕДАНИЯ:\n" + rules + "\n"
         if questionnaire_speech:
-            tone = preview.tone if preview is not None else "neutral"
-            guidance = preview.guidance if preview is not None else None
             role += ("\nИстория показывает позиции других участников. Реагируй на них от своей роли. "
                      "Чужой взнос, бюджет и условия не описывай от первого лица. "
-                     "Сформулируй своё требование или вопрос, не переписывая чужую реплику.\n"
-                     + style_instructions(tone, guidance) + "\n")
+                     "Сформулируй своё требование или вопрос, не переписывая чужую реплику.\n")
         other_speeches = [row["command"] for row in getattr(self, "_live_history", [])
                           if row["speaker"] != current["name"] and row["command"]
                           and row["action"].get("status") != "position_preserved"]
@@ -396,26 +376,6 @@ class NegotiationEngine:
             if row["command"] and follow_up not in used:
                 return follow_up
         return "Что нам осталось согласовать перед голосованием?"
-
-    async def _load_instruction_previews(self, players):
-        missing = {}
-        for role in self.initial_roles:
-            instruction = (role.get("answers") or {}).get("custom_instructions")
-            if not instruction:
-                continue
-            role_id = role["role_id"]
-            saved = role.get("instruction_preview")
-            if saved is not None:
-                self._instruction_previews[role_id] = InstructionPreview.model_validate(saved)
-            else:
-                missing[role_id] = instruction
-        if missing:
-            model = next(player["llm"] for player in players if player["profile"]["id"] in missing)
-            self._instruction_previews.update(await prepare_instructions(missing, model))
-        for player in players:
-            role_id = player["profile"]["id"]
-            if preview := self._instruction_previews.get(role_id):
-                player["prompt"] = strategy_with_preview(player["prompt"], preview)
 
     async def _invoke_model(self, current: dict, phase: str, turn: int, messages: list):
         call = {
@@ -505,31 +465,10 @@ class NegotiationEngine:
                         ) from exc
                     raise
 
-    def _save_progress(self, status="running", error=None):
-        store = getattr(self, "_run_store", None)
+    def _save_progress(self):
         session = getattr(self, "session", None)
-        if status == "running" and session is not None:
+        if session is not None:
             session.record_history(self._live_history)
-        if store is None:
-            return None
-        state = self._live_state
-        total_cost = self._live_cost
-        history = self._live_history
-        payload = {
-            "status": status, "error": error, "state": copy.deepcopy(state),
-            "history": copy.deepcopy(history), "total_cost": total_cost,
-            "total_money": sum(p.get("contribution") or 0 for p in state["players"].values()),
-            "consensus_reached": None, "voting_summary": None,
-            "progress": str(getattr(self, "status", "")),
-            "players": [{k: v for k, v in p["profile"].items() if k != "llm"}
-                        for p in self._live_players],
-            "rag_retrievals": copy.deepcopy(self._rag_audit),
-            "debug": self._debug_data(history, state),
-            "report": render_partial_report(history, state, total_cost,
-                                             self._live_levers, status, error),
-        }
-        store.save(payload)
-        return payload
 
     def _debug_data(self, history: list, state: dict | None) -> dict:
         return {
@@ -672,19 +611,6 @@ class NegotiationEngine:
         )
 
     @staticmethod
-    def _build_prompt_last_call(speaker, player_prompt, profile, state, history, rules_prompt, turn_counter, levers_config, total_cost, deficit, available_money):
-        return (
-            f"=== 🔔 ФИНАЛЬНЫЙ РАУНД СОГЛАСОВАНИЯ / LAST CALL (Ход {turn_counter}) ===\n\n"
-            f"Сторона: {speaker}\n"
-            f"Участники: {', '.join(state['players'].keys())}\n\n"
-            f"ЭКОНОМИЧЕСКИЙ ПРОФИЛЬ:\n{render_profile(profile, state, speaker)}\n\n"
-            f"{render_player_levers(speaker, levers_config, state.get('levers', {}))}\n\n"
-            f"{render_calculator(state, total_cost)}\n\n"
-            f"Остаточный дефицит: {format_money(deficit)}.\n"
-            f"Доступный остаток вашей стороны: {format_money(available_money)}."
-        )
-
-    @staticmethod
     def _build_prompt_phase3(speaker, player_prompt, profile, state, turn_in_phase, total_voters, majority_threshold, levers_config, total_cost):
         return (
             f"=== 🗳️ ЭТАП 3 ИЗ 3: ГОЛОСОВАНИЕ (Голос {turn_in_phase} из {total_voters}) ===\n\n"
@@ -717,7 +643,7 @@ class NegotiationEngine:
                 raise ValueError("Имя игрока не может быть пустым.")
             if not prompt:
                 raise ValueError(f"Промпт пуст для игрока '{name}'.")
-            if llm is None and profile.get("control_mode") != "human":
+            if llm is None:
                 raise ValueError(f"Языковая модель не инициализирована для игрока '{name}'.")
 
             if (getattr(self, "use_rag", True)
@@ -987,67 +913,18 @@ class NegotiationEngine:
                 if not has_any_changes and (b_turn + 1) >= (num_players * 3):
                     break
 
-        # Проверяем, нужен ли Last Call (Финальный раунд закрытия дефицита)
-        total_c = sum(v["contribution"] for v in state["players"].values() if v.get("contribution") is not None)
-        if getattr(self, "session", None) is None and total_c < (total_cost - 100_000.0):
-            turn_counter = await self._run_last_call(
-                players=players,
-                state=state,
-                history=history,
-                rules=rules,
-                turn_counter=turn_counter,
-                levers_config=levers_config,
-                total_cost=total_cost,
-            )
-
         return turn_counter
 
-    async def _run_last_call(self, players: list[dict], state: dict, history: list[dict], rules: str, turn_counter: int, levers_config: list[dict], total_cost: float, *, amendments: bool = False) -> int:
+    async def _run_amendments(self, players: list[dict], state: dict, history: list[dict], turn_counter: int, levers_config: list[dict], total_cost: float) -> int:
+        system_message = (
+            "РАУНД 3: ПОПРАВКИ. Предложи поправку к текущим договорённостям или подтверди позицию. "
+            "Учитывай все опубликованные реплики. Меняй только обязательства своей роли."
+        )
         for current in players:
-            _, cur_deficit = project_funding(state, total_cost)
-            if not amendments and cur_deficit <= 1000:
-                break
-
             speaker = current["name"]
-            base_budget = current["profile"].get("money", 0)
-            p_state = state["players"].get(speaker, {})
-            current_contrib = p_state.get("contribution") or 0.0
-            spent_levers = p_state.get("spent_on_levers", 0.0)
-            available_money = max(0.0, base_budget - spent_levers - current_contrib)
-
-            if not amendments and base_budget <= 0 and not any(l["owner"] == speaker for l in levers_config):
-                continue
-
             turn_counter += 1
-            prompt = self._build_prompt_last_call(
-                speaker=speaker,
-                player_prompt=current["prompt"],
-                profile=current["profile"],
-                state=state,
-                history=history,
-                rules_prompt=rules,
-                turn_counter=turn_counter,
-                levers_config=levers_config,
-                total_cost=total_cost,
-                deficit=cur_deficit,
-                available_money=available_money,
-            )
-
-            system_message = (
-                "ВНИМАНИЕ! ИДЕТ ФИНАЛЬНЫЙ РАУНД (LAST CALL) ПЕРЕД СОСТАВЛЕНИЕМ СОГЛАШЕНИЯ И ГОЛОСОВАНИЕМ. "
-                f"Текущий реальный дефицит бюджета проекта: {format_money(cur_deficit)}. "
-                "Это твой последний шанс подтвердить или увеличить свой взнос, скорректировать параметры или согласовать компромисс. "
-                "Если ты не можешь увеличить взнос, подтверди свою окончательную позицию."
-            )
-
-            if amendments:
-                system_message = (
-                    "РАУНД 3: ПОПРАВКИ. Предложи поправку к текущим договорённостям или подтверди позицию. "
-                    "Учитывай все опубликованные реплики. Меняй только обязательства своей роли."
-                )
-                prompt = (f"Сторона: {speaker}\n\n{render_draft_treaty(state, levers_config, total_cost)}"
-                          f"\n\n{render_history(history)}")
-
+            prompt = (f"Сторона: {speaker}\n\n{render_draft_treaty(state, levers_config, total_cost)}"
+                      f"\n\n{render_history(history)}")
             prompt += "\n\n" + await self._rag_context(speaker, current["profile"], history, 2, retrieve=False)
 
             answer, action = await self._structured_turn(
@@ -1076,7 +953,7 @@ class NegotiationEngine:
         total_money, deficit = project_funding(state, total_cost)
         session = getattr(self, "session", None)
         majority_threshold = num_players if session is not None else (num_players // 2) + 1
-        questionnaire_vote = session is not None and getattr(session, "uses_questionnaires", False)
+        questionnaire_vote = session is not None
         budget_closed = deficit <= (0 if questionnaire_vote else 100_000.0)
 
         voting_records = []
@@ -1204,12 +1081,10 @@ class NegotiationEngine:
             "deficit": deficit,
         }
 
-    async def run_game(self, run_store: RunStore | None = None) -> dict:
+    async def run_game(self) -> dict:
         self._rag_audit = []
         self._debug_calls = []
         self._debug_initial_state = None
-        self._instruction_previews = {}
-        self._run_store = None
         history = []
         state = None
         try:
@@ -1227,14 +1102,10 @@ class NegotiationEngine:
             self._live_players, self._live_history = players, history
             self._live_state, self._live_cost, self._live_levers = state, total_cost, levers_config
             session = getattr(self, "session", None)
-            if session is None or run_store is not None:
-                self._run_store = run_store if run_store is not None else RunStore()
             self._save_progress()
             if session is not None:
                 await session.begin_phase("positions")
             async with asyncio.timeout(game_timeout if session is None else None):
-                if session is not None and session.uses_questionnaires:
-                    await self._load_instruction_previews(players)
                 turn_counter = await self._run_phase1(players, state, history, rules, 0, levers_config, total_cost)
                 if session is not None:
                     await session.begin_phase("negotiation")
@@ -1242,36 +1113,22 @@ class NegotiationEngine:
                 turn_counter = await self._run_phase2(players, state, history, rules, turn_counter, max_turns, levers_config, total_cost)
                 if session is not None:
                     await session.begin_phase("amendments")
-                    turn_counter = await self._run_last_call(players, state, history, rules, turn_counter,
-                                                          levers_config, total_cost, amendments=True)
+                    turn_counter = await self._run_amendments(players, state, history, turn_counter,
+                                                              levers_config, total_cost)
                     await session.prepare_protocol(state, [p["profile"] for p in players], total_cost, levers_config)
                     await session.begin_phase("voting")
                 result = await self._run_phase3(players, state, history, turn_counter, levers_config, total_cost)
             result["status"] = "completed"
             result["error"] = None
             result["debug"] = self._debug_data(history, state)
-            if self._run_store is not None:
-                self._run_store.save(result)
             self.status = "Игра завершена"
             return result
-        except asyncio.CancelledError:
-            # Сохраняем последние ходы и даём вызывающему коду завершить отмену.
-            try:
-                self._save_progress("cancelled", "Выполнение отменено")
-            except OSError:
-                pass  # Уже сохранённые ходы остаются на диске; отмена имеет приоритет.
-            raise
         except Exception as exc:
             detail = str(exc)
             if isinstance(exc, TimeoutError) and not detail:
                 detail = "Истёк общий лимит времени игры"
             error = f"{type(exc).__name__}: {detail}"
             self.status = "Игра прервана: " + type(exc).__name__
-            if self._run_store is not None:
-                try:
-                    return self._save_progress("failed", error)
-                except OSError as save_error:
-                    error += f"; не удалось обновить файлы: {type(save_error).__name__}"
             text = "# Игра прервана\n\n" + error
             return {"status": "failed", "error": error, "report": text, "files": {},
                     "history": history, "state": state, "consensus_reached": None,

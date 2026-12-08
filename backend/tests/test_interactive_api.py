@@ -1,19 +1,21 @@
-"""End-to-end coverage of the browser contract without a model provider."""
+"""End-to-end coverage of the browser contract in the canonical questionnaire mode."""
 
 import asyncio
 from contextlib import nullcontext
+from copy import deepcopy
 from functools import partial
 import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
 
-from test_web_api import fixture_model, tool_reply
+from test_web_api import PAUSE, fixture_model, is_voting_request, player_turn_reply
 from web_backend.app import create_app
+from web_backend.questionnaires import QUESTIONNAIRES
 from web_backend.sessions import COOKIE, SessionStore, now
 
 
@@ -30,12 +32,12 @@ class InteractiveAPITests(unittest.IsolatedAsyncioTestCase):
 
     def model_factory(self, *args):
         if self.ai is None:
-            self.fail("A human role must never initialize a model")
+            self.fail("Unexpected model initialization before provider fixture is attached")
         return self.ai(*args)
 
-    async def post(self, path, body=None, key=None, client=None):
-        return await (client or self.api).post(f"/api/v1/games{path}", json=body,
-                                              headers={"Idempotency-Key": key or uuid4().hex})
+    async def post(self, path, body=None, key=None, client=None, headers=None):
+        req_headers = {"Idempotency-Key": key or uuid4().hex, **(headers or {})}
+        return await (client or self.api).post(f"/api/v1/games{path}", json=body, headers=req_headers)
 
     async def snapshot(self):
         response = await self.api.get(f"/api/v1/games{self.path}")
@@ -49,7 +51,39 @@ class InteractiveAPITests(unittest.IsolatedAsyncioTestCase):
                 if condition(state):
                     return state
                 self.assertNotIn(state["status"], ("failed", "cancelled"), state.get("error"))
-                await asyncio.sleep(0.01)
+                await PAUSE(0.01)
+
+    @staticmethod
+    def manual_answers():
+        answers = {role_id: deepcopy(row["defaults"]) for role_id, row in QUESTIONNAIRES.items()}
+        answers["city_administration"].update(water_supply=True, comfort_money=10, max_money=10)
+        answers["industrial_holding"].update(start_money=170, comfort_money=180, tax_relief=False)
+        answers["regional_government"].update(start_money=90, comfort_money=90, tax_relief=False)
+        return answers
+
+    @staticmethod
+    def make_reply(*, accepted, pause_gate=None, started_event=None, second_turn_event=None):
+        turn = 0
+
+        async def reply(request):
+            nonlocal turn
+            turn += 1
+            body = json.loads(request.content)
+            role = body["model"]
+            voting = is_voting_request(body)
+            if started_event is not None and turn == 1:
+                started_event.set()
+            if pause_gate is not None and turn == 1:
+                await pause_gate.wait()
+            if second_turn_event is not None and turn == 2:
+                second_turn_event.set()
+            condition = {"city_administration": "water_supply", "environmental_ngo": "open_sensors"}.get(role)
+            conditions = [{"lever_id": condition, "value_json": "true"}] if condition else []
+            vote = "against" if not accepted and role == "industrial_holding" else "for"
+            return player_turn_reply(role, speech=f"Выступление {turn} стороны {role}.",
+                                     voting=voting, vote=vote, conditions=conditions)
+
+        return reply
 
     async def test_rejection_calculates_city_result_and_supports_retry(self):
         await self.play(accepted=False, result_failure=True)
@@ -67,82 +101,82 @@ class InteractiveAPITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(restored.raise_for_status().json()["game_id"], draft.json()["game_id"])
 
     async def test_stale_settings_revision_cannot_start_or_join_another_tabs_game(self):
-        created = (await self.post("")).raise_for_status().json()
-        self.path = "/" + created["game_id"]
-        path = f"/api/v1/games{self.path}"
-        roles = [{**role, "control_mode": "human"} for role in created["settings"]["roles"]]
-        for role in roles:
-            role.pop("spent_on_conditions_rub")
-        first = (await self.api.put(path + "/settings", json={"roles": roles})).raise_for_status().json()
-        old_headers = {"Idempotency-Key": uuid4().hex, "X-Settings-Revision": str(first["last_event_id"])}
-
-        async with httpx.AsyncClient(transport=self.transport, base_url="http://city.test",
-                                     cookies={COOKIE: self.api.cookies[COOKIE]}) as other_tab:
-            roles[0]["strategy"] = "Настройки второй вкладки"
-            second = (await other_tab.put(path + "/settings", json={"roles": roles})).raise_for_status().json()
-            stale = await self.api.post(path + "/start", headers=old_headers)
-            self.assertEqual(stale.status_code, 409, stale.text)
-            self.assertEqual(stale.json()["code"], "SETTINGS_CHANGED")
-            self.assertEqual((await self.snapshot())["status"], "draft")
-
-            headers = {"Idempotency-Key": uuid4().hex, "X-Settings-Revision": str(second["last_event_id"])}
-            started = (await other_tab.post(path + "/start", headers=headers)).raise_for_status().json()
-            self.assertEqual(started["settings"]["roles"][0]["strategy"], "Настройки второй вкладки")
-            await self.wait_for(lambda view: view["pending_input"])
-
-            stale = await self.api.post(path + "/start", headers=old_headers)
-            self.assertEqual(stale.status_code, 409, stale.text)
-            self.assertEqual(stale.json()["code"], "SETTINGS_CHANGED")
-            self.assertEqual((await other_tab.post(path + "/start", headers=headers)).json(), started)
-
-            different_revision = {**old_headers, "Idempotency-Key": headers["Idempotency-Key"]}
-            conflict = await other_tab.post(path + "/start", headers=different_revision)
-            self.assertEqual(conflict.status_code, 409, conflict.text)
-            self.assertEqual(conflict.json()["code"], "IDEMPOTENCY_CONFLICT")
-
-    async def test_ai_instruction_reaches_next_speech_and_pause_waits_for_it(self):
-        started, finish = asyncio.Event(), asyncio.Event()
-        observed = []
-        marker = "Отдельная инструкция для следующего хода"
-
-        async def reply(request):
-            body = json.loads(request.content)
-            observed.extend(message["content"] for message in body["messages"])
-            started.set()
-            await finish.wait()
-            return tool_reply({"speech": "Позиция AI-роли.",
-                               "own_contribution": {"action": "unchanged", "amount_millions": 0},
-                               "own_conditions": [], "pledge_demands": [], "condition_demands": [],
-                               "responses": [], "withdrawn_demands": [], "addressed_to": "everyone", "vote": "none"})
-
-        # Put the AI after a human in the test so the instruction can arrive before generation.
-        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as provider, asyncio.timeout(10):
+        started_event, finish = asyncio.Event(), asyncio.Event()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+                self.make_reply(accepted=True, pause_gate=finish, started_event=started_event))) as provider:
             self.ai = partial(fixture_model, provider)
-            draft = (await self.post("")).json()
+            created = (await self.post("")).raise_for_status().json()
+            self.path = "/" + created["game_id"]
+            path = f"/api/v1/games{self.path}"
+            first = (await self.api.put(path + "/settings", json={"mode": "automatic"})).raise_for_status().json()
+            old_headers = {"Idempotency-Key": uuid4().hex, "X-Settings-Revision": str(first["last_event_id"])}
+
+            async with httpx.AsyncClient(transport=self.transport, base_url="http://city.test",
+                                         cookies={COOKIE: self.api.cookies[COOKIE]}) as other_tab:
+                answers = self.manual_answers()
+                answers["city_administration"]["custom_instructions"] = "Настройки второй вкладки"
+                second = (await other_tab.put(
+                    path + "/settings", json={"mode": "manual", "answers": answers}
+                )).raise_for_status().json()
+                stale = await self.api.post(path + "/start", headers=old_headers)
+                self.assertEqual(stale.status_code, 409, stale.text)
+                self.assertEqual(stale.json()["code"], "SETTINGS_CHANGED")
+                self.assertEqual((await self.snapshot())["status"], "draft")
+
+                headers = {"Idempotency-Key": uuid4().hex, "X-Settings-Revision": str(second["last_event_id"])}
+                with patch("negotiation_game.engine.asyncio.sleep", new=AsyncMock()):
+                    started = (await other_tab.post(path + "/start", headers=headers)).raise_for_status().json()
+                    self.assertIn("Настройки второй вкладки", started["settings"]["roles"][0]["strategy"])
+                    await started_event.wait()
+
+                    stale = await self.api.post(path + "/start", headers=old_headers)
+                    self.assertEqual(stale.status_code, 409, stale.text)
+                    self.assertEqual(stale.json()["code"], "SETTINGS_CHANGED")
+                    self.assertEqual((await other_tab.post(path + "/start", headers=headers)).json(), started)
+
+                    different_revision = {**old_headers, "Idempotency-Key": headers["Idempotency-Key"]}
+                    conflict = await other_tab.post(path + "/start", headers=different_revision)
+                    self.assertEqual(conflict.status_code, 409, conflict.text)
+                    self.assertEqual(conflict.json()["code"], "IDEMPOTENCY_CONFLICT")
+
+                    await self.post(self.path + "/cancel")
+                    finish.set()
+
+    async def test_pause_waits_for_in_flight_turn_resumes_on_continue_and_cancels(self):
+        started, finish, second_turn = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(
+                self.make_reply(accepted=True, pause_gate=finish, started_event=started,
+                                second_turn_event=second_turn))) as provider,
+            asyncio.timeout(10),
+        ):
+            self.ai = partial(fixture_model, provider)
+            draft = (await self.post("")).raise_for_status().json()
             self.path = "/" + draft["game_id"]
-            roles = draft["settings"]["roles"]
-            ai_role = roles[1]["role_id"]
-            for role in roles:
-                role.pop("spent_on_conditions_rub")
-                role["control_mode"] = "ai" if role["role_id"] == ai_role else "human"
-            settings = await self.api.put(f"/api/v1/games{self.path}/settings", json={"roles": roles})
+            settings = await self.api.put(f"/api/v1/games{self.path}/settings", json={"mode": "automatic"})
             self.assertEqual(settings.status_code, 200, settings.text)
-            await self.post(self.path + "/start")
-            human = await self.wait_for(lambda view: view["pending_input"])
-            command = await self.post(self.path + f"/roles/{ai_role}/instructions", {"content": marker})
-            self.assertEqual(command.json()["applies_to"], "next_unstarted_speech")
-            await self.post(self.path + f"/inputs/{human['pending_input']['input_id']}",
-                            {"type": "speech", "content": "Начальная позиция."})
-            await started.wait()
-            self.assertTrue(any(marker in message for message in observed))
-            paused = await self.post(self.path + "/pause")
-            self.assertEqual(paused.json()["pause_state"], "requested")
-            finish.set()
-            paused = await self.wait_for(lambda view: view["pause_state"] == "paused")
-            self.assertEqual(len(paused["messages"]), 2)
-            self.assertIsNone(paused["pending_input"])
-            cancelled = await self.post(self.path + "/cancel")
-            self.assertEqual(cancelled.json()["status"], "cancelled")
+            with patch("negotiation_game.engine.asyncio.sleep", new=AsyncMock()):
+                await self.post(self.path + "/start")
+                await started.wait()
+                paused = await self.post(self.path + "/pause")
+                self.assertEqual(paused.json()["pause_state"], "requested")
+                finish.set()
+                paused = await self.wait_for(lambda view: view["pause_state"] == "paused")
+                self.assertEqual(len(paused["messages"]), 1)
+                self.assertIn("continue", paused["available_actions"])
+                # A second browser tab using the owner cookie sees the same paused state.
+                async with httpx.AsyncClient(transport=self.transport, base_url="http://city.test",
+                                             cookies={COOKIE: self.api.cookies[COOKIE]}) as reopened:
+                    reopened_state = await reopened.get(f"/api/v1/games{self.path}")
+                    self.assertEqual(reopened_state.json()["pause_state"], "paused")
+                resumed = await self.post(self.path + "/continue")
+                self.assertEqual(resumed.status_code, 200, resumed.text)
+                self.assertEqual(resumed.json()["pause_state"], "none")
+                self.assertIn("pause", resumed.json()["available_actions"])
+                await second_turn.wait()
+                cancelled = await self.post(self.path + "/cancel")
+                self.assertEqual(cancelled.json()["status"], "cancelled")
 
     async def play(self, *, accepted, result_failure):
         key = uuid4().hex
@@ -160,53 +194,16 @@ class InteractiveAPITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(repeated.json()["game_id"], draft["game_id"])
             self.assertEqual(stranger.cookies[COOKIE], self.api.cookies[COOKIE])
 
-        roles = draft["settings"]["roles"]
-        for role in roles:
-            role.pop("spent_on_conditions_rub")
-            role["control_mode"] = "human"
-            if role["role_id"] == "city_administration":
-                role["conditions"]["water_supply"] = True
-                role["pledged_rub"] = 30_000_000
-
-        invalid = [*roles[:-1], {**roles[-1], "conditions": {"water_supply": True}}]
-        response = await self.api.put(f"/api/v1/games{self.path}/settings", json={"roles": invalid})
+        answers = self.manual_answers()
+        invalid = deepcopy(answers)
+        invalid["environmental_ngo"]["water_supply"] = True
+        response = await self.api.put(f"/api/v1/games{self.path}/settings", json={"mode": "manual", "answers": invalid})
         self.assertEqual(response.status_code, 422, response.text)
-        self.assertEqual(response.json()["field_errors"][0]["path"], ["roles", 4, "conditions", "water_supply"])
-        response = await self.api.put(f"/api/v1/games{self.path}/settings", json={"roles": roles})
+        self.assertEqual(response.json()["field_errors"][0]["path"], ["answers", "environmental_ngo", "water_supply"])
+
+        response = await self.api.put(f"/api/v1/games{self.path}/settings", json={"mode": "manual", "answers": answers})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["settings"]["roles"][0]["spent_on_conditions_rub"], 20_000_000)
-
-        start = await self.post(self.path + "/start")
-        self.assertEqual(start.status_code, 200, start.text)
-        self.assertEqual((await self.post(self.path + "/start")).status_code, 200)
-        phases = []
-        previous = None
-        for index in range(15):
-            state = await self.wait_for(lambda view: view["pending_input"] and view["pending_input"]["input_id"] != previous)
-            phases.append(state["phase"])
-            pending = state["pending_input"]
-            message = {"type": "speech", "content": f"Выступление {index + 1}"}
-            path = f"{self.path}/inputs/{pending['input_id']}"
-            if index == 0:
-                # A new browser tab using the owner cookie sees the same pending action.
-                async with httpx.AsyncClient(transport=self.transport, base_url="http://city.test",
-                                             cookies={COOKIE: self.api.cookies[COOKIE]}) as reopened:
-                    reopened_state = await reopened.get(f"/api/v1/games{self.path}")
-                    self.assertEqual(reopened_state.json()["pending_input"], pending)
-                paused = await self.post(self.path + "/pause")
-                self.assertEqual(paused.json()["pause_state"], "paused")
-                paused_vote = await self.post(path, message)
-                self.assertEqual(paused_vote.json()["code"], "GAME_PAUSED", paused_vote.text)
-                resumed = await self.post(self.path + "/continue")
-                self.assertEqual(resumed.json()["pending_input"], pending)
-            key = uuid4().hex
-            response = await self.post(path, message, key)
-            self.assertEqual(response.status_code, 200, response.text)
-            if index == 0:
-                self.assertEqual((await self.post(path, message, key)).json(), response.json())
-                self.assertEqual((await self.post(path, message)).status_code, 409)
-            previous = pending["input_id"]
-        self.assertEqual(phases, ["positions"] * 5 + ["negotiation"] * 5 + ["amendments"] * 5)
 
         from web_backend.sessions import projection
 
@@ -215,38 +212,39 @@ class InteractiveAPITests(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError("simulated failure")
             return projection(*args, **kwargs)
 
-        log = self.assertLogs("web_backend.sessions", level="ERROR") if result_failure else nullcontext()
-        with patch("web_backend.sessions.projection", side_effect=calculate), log:
-            for index in range(5):
-                state = await self.wait_for(lambda view: view["pending_input"] and view["pending_input"]["input_id"] != previous)
-                self.assertEqual(state["phase"], "voting")
-                self.assertIsNone(state["vote_summary"])
-                self.assertEqual(state["forecast"]["protocol_version"], state["protocol"]["version"])
-                pending = state["pending_input"]
-                self.assertEqual(pending["type"], "vote")
-                response = await self.post(f"{self.path}/inputs/{pending['input_id']}", {
-                    "type": "vote", "vote": "against" if not accepted and index == 1 else "for"})
-                self.assertEqual(response.status_code, 200, response.text)
-                previous = pending["input_id"]
+        async with httpx.AsyncClient(transport=httpx.MockTransport(self.make_reply(accepted=accepted))) as provider:
+            self.ai = partial(fixture_model, provider)
+            log = self.assertLogs("web_backend.sessions", level="ERROR") if result_failure else nullcontext()
+            with patch("negotiation_game.engine.asyncio.sleep", new=AsyncMock()), \
+                 patch("web_backend.sessions.projection", side_effect=calculate), log:
+                start_key = uuid4().hex
+                start = await self.post(self.path + "/start", key=start_key)
+                self.assertEqual(start.status_code, 200, start.text)
+                self.assertEqual((await self.post(self.path + "/start", key=start_key)).json(), start.json())
+
+                if result_failure:
+                    failed = await self.wait_for(lambda view: view["status"] == "failed")
+                    self.assertEqual(failed["error"]["code"], "RESULT_FAILED")
+                    self.assertIsNone(failed["result"])
+                    self.assertEqual(failed["vote_summary"]["for"], 4)
+                else:
+                    final = await self.wait_for(lambda view: view["status"] == "completed")
 
             if result_failure:
-                failed = await self.wait_for(lambda view: view["status"] == "failed")
-                self.assertEqual(failed["error"]["code"], "RESULT_FAILED")
-                self.assertIsNone(failed["result"])
-                self.assertEqual(failed["vote_summary"]["for"], 4)
+                response = await self.post(self.path + "/retry-result")
+                self.assertEqual(response.status_code, 200, response.text)
+                final = await self.wait_for(lambda view: view["status"] == "completed")
 
-        if result_failure:
-            response = await self.post(self.path + "/retry-result")
-            self.assertEqual(response.status_code, 200, response.text)
-        final = await self.wait_for(lambda view: view["status"] == "completed")
         self.assertEqual(len(final["messages"]), 15)
+        self.assertEqual([msg["phase"] for msg in final["messages"]],
+                         ["positions"] * 5 + ["negotiation"] * 5 + ["amendments"] * 5)
         self.assertEqual(final["protocol_status"], "accepted" if accepted else "rejected")
         self.assertEqual(final["vote_summary"]["for"], 5 if accepted else 4)
         self.assertEqual(final["result"]["basis"], "accepted_protocol" if accepted else "no_agreement")
-        self.assertEqual(final["result"]["outcome_title"], "Недострой" if accepted else "Каждый сам за себя")
+        self.assertEqual(final["result"]["outcome_title"], "Открытая река" if accepted else "Каждый сам за себя")
         self.assertEqual(final["result"]["model_version"], 3)
-        self.assertEqual(final["result"]["financial_load"][0]["committed_rub"], 50_000_000)
-        self.assertEqual(final["result"]["executed_rub"], 30_000_000 if accepted else 0)
+        self.assertEqual(final["result"]["financial_load"][0]["committed_rub"], 30_000_000)
+        self.assertEqual(final["result"]["executed_rub"], 270_000_000 if accepted else 0)
         self.assertEqual(len(final["result"]["indicators"]), 5)
 
         events = []

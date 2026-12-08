@@ -7,14 +7,11 @@ import hmac
 import os
 import sqlite3
 from typing import Annotated
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from fastapi import Body, Header, Query, Request, Response
+from fastapi import Header, Query, Request, Response
 
-from negotiation_game.delivery import prepare_instructions, strategy_with_preview
-
-from .game_contract import (ERROR_RESPONSES, ApiError, EventPage, GameSnapshot, Instruction, InstructionAccepted, ManualInput,
-                            SetupSettings, SPEECH_PHASES, validate_setup_settings)
+from .game_contract import ERROR_RESPONSES, ApiError, EventPage, GameSnapshot, SetupSettings, validate_setup_settings
 from .sessions import COOKIE, SESSION_TTL, GameSession, SessionStore, error, logger, now
 
 
@@ -124,6 +121,41 @@ SettingsRevisionHeader = Annotated[int | None, Header(alias="X-Settings-Revision
 
 
 def register_session_routes(app, games):
+    @app.post(ROOT_PATH, status_code=201, response_model=GameSnapshot, responses=ERROR_RESPONSES)
+    async def create_game(request: Request, response: Response, key: KeyHeader = None):
+        if (await request.body()).strip():
+            raise error(
+                422,
+                "invalid_game_input",
+                "Создание партии не принимает тело запроса. Настройки задаются через PUT settings.",
+            )
+        return games.create(request, response, key)
+
+    @app.get(f"{ROOT_PATH}/{{game_id}}", response_model=GameSnapshot, responses=ERROR_RESPONSES)
+    async def get_game(game_id: str, request: Request):
+        return games.require(game_id, request).public()
+
+    @app.post(f"{ROOT_PATH}/{{game_id}}/cancel", response_model=GameSnapshot, responses=ERROR_RESPONSES)
+    async def cancel_game(game_id: str, request: Request, key: KeyHeader = None):
+        session = games.require(game_id, request)
+        cancelled = False
+
+        def apply():
+            nonlocal cancelled
+            if session.state["status"] in {"completed", "failed"}:
+                raise error(409, "GAME_ALREADY_FINISHED", "Партия уже завершена.")
+            if session.state["status"] != "cancelled":
+                session.state.update(status="cancelled", phase=None, pause_state="none", current_role_id=None)
+                session.emit("game.cancelled")
+                cancelled = True
+            return session.public()
+
+        result = session.command(require_key(key), "cancel", None, apply)
+        running = games.active.get(session.state["game_id"])
+        if cancelled and running:
+            running[1].cancel()
+        return result
+
     @app.put(f"{ROOT_PATH}/{{game_id}}/settings", response_model=GameSnapshot, responses=ERROR_RESPONSES)
     async def save_settings(game_id: str, settings: SetupSettings, request: Request):
         session = games.require(game_id, request)
@@ -132,26 +164,6 @@ def register_session_routes(app, games):
         values, errors = validate_setup_settings(settings)
         if errors:
             raise error(422, "INVALID_SETTINGS", "Проверьте настройки ролей.", errors)
-        instructions = {role["role_id"]: text for role in values["roles"]
-                        if (text := (role.get("answers") or {}).get("custom_instructions"))}
-        if instructions:
-            revision = session.state["last_event_id"]
-            try:
-                model = games.factory(next(iter(instructions)), 0.0)
-            except Exception as exc:
-                logger.warning("Модель для проверки инструкций недоступна (%s)", type(exc).__name__)
-                model = None
-            previews = await prepare_instructions(instructions, model)
-            # A different tab may have saved, started or cancelled the draft during the model request.
-            session = games.require(game_id, request)
-            if session.state["status"] != "draft":
-                raise error(409, "SETTINGS_LOCKED", "Настройки партии больше нельзя изменить.")
-            if session.state["last_event_id"] != revision:
-                raise error(409, "SETTINGS_CHANGED", "Настройки изменились в другой вкладке. Проверьте анкету ещё раз.")
-            for role in values["roles"]:
-                if preview := previews.get(role["role_id"]):
-                    role["instruction_preview"] = preview.model_dump()
-                    role["strategy"] = strategy_with_preview(role["strategy"], preview)
         session.state["settings"] = values
         session.record["settings_saved"] = True
         session.emit("settings.saved")
@@ -223,49 +235,6 @@ def register_session_routes(app, games):
     async def resume(game_id: str, request: Request, key: KeyHeader = None):
         return await set_pause(game_id, request, key, False)
 
-    @app.post(f"{ROOT_PATH}/{{game_id}}/inputs/{{input_id}}", response_model=GameSnapshot, responses=ERROR_RESPONSES)
-    async def input_reply(game_id: str, input_id: str, request: Request,
-                          body: Annotated[ManualInput, Body()], key: KeyHeader = None):
-        session = games.require(game_id, request)
-        data = body.model_dump()
-
-        def apply():
-            pending = session.state["pending_input"]
-            if not pending or pending["input_id"] != input_id or pending["type"] != data["type"]:
-                raise error(409, "INPUT_CLOSED", "Этот запрос ввода больше недоступен.")
-            if session.state["pause_state"] != "none":
-                raise error(409, "GAME_PAUSED", "Продолжите игру перед отправкой ответа.")
-            session.reply = data
-            session.state["pending_input"] = None
-            session.emit("input.resolved")
-            return session.public()
-
-        return session.command(require_key(key), f"input:{input_id}", data, apply)
-
-    @app.post(f"{ROOT_PATH}/{{game_id}}/roles/{{role_id}}/instructions", response_model=InstructionAccepted,
-              responses=ERROR_RESPONSES)
-    async def instructions(game_id: str, role_id: str, body: Instruction, request: Request, key: KeyHeader = None):
-        session = games.require(game_id, request)
-
-        def apply():
-            state = session.state
-            role = next((role for role in state["settings"]["roles"] if role["role_id"] == role_id), None)
-            if role is None:
-                raise error(404, "ROLE_NOT_FOUND", "Роль не найдена.")
-            if session.uses_questionnaires:
-                raise error(409, "INSTRUCTION_UNAVAILABLE", "Стратегии агентов задаются в анкетах до запуска партии.")
-            if (state["status"] != "running" or state["phase"] not in SPEECH_PHASES
-                    or role["control_mode"] != "ai"):
-                raise error(409, "INSTRUCTION_UNAVAILABLE", "Инструкция доступна для следующего хода AI-роли.")
-            if state["phase"] == "amendments" and state["current_role_id"]:
-                order = state["scenario"]["role_order"]
-                if order.index(role_id) <= order.index(state["current_role_id"]):
-                    raise error(409, "INSTRUCTION_UNAVAILABLE", "Роль уже начала последний ход.")
-            session.record["instructions"].setdefault(role_id, []).append(body.content)
-            return {"instruction_id": uuid4().hex, "applies_to": "next_unstarted_speech"}
-
-        return session.command(require_key(key), f"instruction:{role_id}", body.model_dump(), apply)
-
     @app.post(f"{ROOT_PATH}/{{game_id}}/retry-result", response_model=GameSnapshot,
               responses={**ERROR_RESPONSES, 503: {"model": ApiError}})
     async def retry_result(game_id: str, request: Request, key: KeyHeader = None):
@@ -288,24 +257,3 @@ def register_session_routes(app, games):
         if started:
             games.launch(session, retry=True)
         return result
-
-
-def cancel_interactive(games, session, key):
-    cancelled = False
-
-    def apply():
-        nonlocal cancelled
-        if session.state["status"] in {"completed", "failed"}:
-            raise error(409, "GAME_ALREADY_FINISHED", "Партия уже завершена.")
-        if session.state["status"] != "cancelled":
-            session.state.update(status="cancelled", phase=None, pause_state="none", pending_input=None,
-                                 current_role_id=None)
-            session.emit("game.cancelled")
-            cancelled = True
-        return session.public()
-
-    result = session.command(require_key(key), "cancel", None, apply)
-    running = games.active.get(session.state["game_id"])
-    if cancelled and running:
-        running[1].cancel()
-    return result

@@ -105,13 +105,6 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
                     "model": role, "choices": [{"index": 0, "finish_reason": "stop",
                                                 "message": {"role": "assistant", "content": content}}]})
             function = body["tools"][0]["function"]
-            if function["name"] == "InstructionDraft":
-                fragments = json.loads(body["messages"][-1]["content"])["fragments"]
-                arguments = {"decisions": [{"fragment_id": fragment["id"], "kind": "strategy"}
-                                           for fragment in fragments]}
-                response = tool_reply(arguments).json()
-                response["choices"][0]["message"]["tool_calls"][0]["function"]["name"] = function["name"]
-                return httpx.Response(200, json=response)
             self.assertEqual(function["name"], "PlayerTurn")
             parameters = function["parameters"]
             properties = parameters["properties"]
@@ -198,7 +191,8 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(configured["messages"], [])
                     for role in configured["settings"]["roles"]:
                         self.assertEqual(role["answers"], expected[role["role_id"]])
-                        self.assertEqual(role["control_mode"], "ai")
+                        self.assertNotIn("control_mode", role)
+                        self.assertNotIn("instruction_preview", role)
                         self.assertEqual(role["strategy"].count("\n["), 3)
                     if mode == "manual":
                         city, holding, _, residents, ngo = configured["settings"]["roles"]
@@ -217,14 +211,15 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
                         await model_started.wait()
                         running = (await api.get(path)).json()
                         self.assertNotIn("add_instruction", running["available_actions"])
+                        self.assertNotIn("submit_input", running["available_actions"])
+                        self.assertNotIn("pending_input", running)
                         instruction = await api.post(path + "/roles/city_administration/instructions",
                                                      json={"content": "Измените свою стратегию"},
                                                      headers={"Idempotency-Key": uuid4().hex})
-                        self.assertEqual(instruction.status_code, 409, instruction.text)
-                        self.assertEqual(instruction.json()["code"], "INSTRUCTION_UNAVAILABLE")
+                        self.assertIn(instruction.status_code, (404, 405), instruction.text)
                         written = await api.post(path + "/inputs/previous", json={"type": "speech", "content": "Реплика"},
                                                  headers={"Idempotency-Key": uuid4().hex})
-                        self.assertEqual(written.status_code, 409, written.text)
+                        self.assertIn(written.status_code, (404, 405), written.text)
                         let_model_reply.set()
                         while True:
                             final = (await api.get(path)).json()
