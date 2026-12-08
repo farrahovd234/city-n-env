@@ -12,6 +12,19 @@
     calculating_result: 'Расчёт последствий',
   };
   const voteLabels = { for: 'За', against: 'Против', abstain: 'Воздержался' };
+  const toneLabels = {
+    neutral: 'Нейтрально',
+    formal: 'Официально',
+    direct: 'Прямо',
+    casual: 'Разговорно',
+    playful: 'С юмором',
+    coarse: 'Резко, с ненормативной лексикой',
+  };
+  const instructionStatusLabels = {
+    blocked: 'Отклонено фильтром',
+    unclear: 'Нужно уточнить',
+    unavailable: 'Сервис недоступен',
+  };
   const fundingLabels = {
     start_money: 'Первое предложение по взносу',
     comfort_money: 'Желаемый взнос',
@@ -219,7 +232,7 @@
         const button = $('submit-settings-btn');
         void this.act(async () => {
           button.setAttribute('aria-busy', 'true');
-          button.textContent = 'ЗАПУСКАЕМ…';
+          button.textContent = 'СОХРАНЯЕМ…';
           try {
             await this.start();
           } finally {
@@ -487,7 +500,11 @@
         $('debate-feed').querySelectorAll('.speech-new').forEach((item) => item.classList.remove('speech-new'));
         $('journal-archive').append(journal);
       }
-      if (name !== 'settings' && $('auto-settings-dialog').open) $('auto-settings-dialog').close('cancel');
+      if (name !== 'settings') {
+        for (const id of ['auto-settings-dialog', 'instruction-preview-dialog']) {
+          if ($(id).open) $(id).close('cancel');
+        }
+      }
 
       document.querySelector('.screen-frame').dataset.currentScreen = name;
       for (const view of document.querySelectorAll('.screen-view')) {
@@ -986,8 +1003,47 @@
       (field || $('questionnaire-title')).focus();
     }
 
+    async confirmInstructionPreview(snapshot) {
+      const roles = snapshot.settings?.roles?.filter(({ instruction_preview }) => instruction_preview) || [];
+      if (!roles.length) return true;
+
+      const list = $('instruction-preview-roles');
+      list.replaceChildren();
+      for (const { role_id, instruction_preview: preview } of roles) {
+        const role = element('li', null, 'instruction-preview-role');
+        role.append(element('h3', this.roleName(role_id)));
+        role.append(element('p', `Тон речи — ${toneLabels[preview.tone] || toneLabels.neutral}`));
+        if (preview.guidance) role.append(element('p', preview.guidance, 'instruction-preview-guidance'));
+
+        const fragments = element('ul', null, 'instruction-preview-fragments');
+        for (const { text, status, kind } of preview.fragments) {
+          const item = element('li', null, 'instruction-preview-fragment');
+          const appliedLabel = kind === 'strategy' ? 'Применяется к стратегии' : 'Применяется к речи';
+          const label = status === 'applied'
+            ? appliedLabel
+            : instructionStatusLabels[status] || instructionStatusLabels.unclear;
+          const badge = element('strong', label, 'instruction-preview-status');
+          if (status !== 'applied') badge.classList.add('instruction-preview-status-warning');
+          item.append(badge, element('p', text));
+          fragments.append(item);
+        }
+        if (fragments.childElementCount) role.append(fragments);
+        list.append(role);
+      }
+
+      const dialog = $('instruction-preview-dialog');
+      dialog.returnValue = '';
+      dialog.showModal();
+      list.scrollTop = 0;
+      return new Promise((resolve) => {
+        dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
+      });
+    }
+
     async start() {
       const id = this.game.game_id;
+      const editingSettings = () => this.currentScreen === 'settings' &&
+        this.game?.game_id === id && this.game.status === 'draft';
       this.notice('settings-error');
       if (this.questionnaires) {
         for (const { id: roleId } of this.roles) {
@@ -1024,6 +1080,16 @@
         this.apply(await api(`/${id}`), true);
         throw error;
       }
+      if (!editingSettings()) return;
+      if (!await this.confirmInstructionPreview(saved)) {
+        requestAnimationFrame(() => {
+          if (editingSettings() && !this.busy) $('submit-settings-btn').focus({ preventScroll: true });
+        });
+        return;
+      }
+      if (!editingSettings()) return;
+
+      $('submit-settings-btn').textContent = 'ЗАПУСКАЕМ…';
       try {
         await this.command('/start', undefined, { 'X-Settings-Revision': String(saved.last_event_id) });
       } catch (error) {

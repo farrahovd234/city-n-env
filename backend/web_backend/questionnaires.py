@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from consequences_model.catalog import TIMELINE_MONTHS
+from negotiation_game.delivery import CUSTOM_INSTRUCTION_HEADING
 
 from .scenario import ROLES
 
@@ -231,5 +232,5 @@ def build_strategy(role_id: str, answers: dict, own_conditions: list[dict], budg
         VOTING_STRATEGY,
     ))
     if answers["custom_instructions"]:
-        strategy += f"\n\nИндивидуальная инструкция от участника:\n{answers['custom_instructions']}"
+        strategy += CUSTOM_INSTRUCTION_HEADING + answers["custom_instructions"]
     return strategy

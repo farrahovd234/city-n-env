@@ -5,7 +5,6 @@
 """
 
 from .rules import contribution_limit, is_owner, project_funding, questionnaire_game
-from .schemas import PUBLIC_CONDITIONS
 
 
 def render_partial_report(history, state, total_cost, levers_config, status, error=None) -> str:
@@ -38,46 +37,6 @@ def format_money(amount) -> str:
             return f"{val:,.2f} руб.".replace(",", " ").replace(".", ",", 1)
         return f"{int(val):,} руб.".replace(",", " ")
     return "0 руб."
-
-
-def describe_validated_move(action: dict, before: dict) -> str:
-    """Вербализует только действия, уже принятые валидатором."""
-    demands = {item["id"]: item for item in before["demands"]}
-    decisions = {"accept": "Принимаем", "reject": "Отклоняем", "counter": "Предлагаем пересмотреть"}
-
-    def amount(rubles):
-        millions = f"{rubles / 1_000_000:.8f}".rstrip("0").rstrip(".").replace(".", ",")
-        return f"{millions} млн ₽"
-
-    def condition(item):
-        lever, value = item["lever_id"], item["value"]
-        if lever == "timeline":
-            return f"срок реконструкции {value} мес."
-        if lever == "plant_mode":
-            return f"работа предприятия на {value} мощности"
-        return PUBLIC_CONDITIONS.get(lever, {}).get(str(value).lower(), f"{item['title']} — {value}")
-
-    parts = []
-    for item in action["applied"]:
-        kind = item["kind"]
-        if kind == "PLEDGE" and item["contribution"] != (before["players"][item["player"]]["contribution"] or 0):
-            parts.append(f"Подтверждаем взнос {amount(item['contribution'])}." if item["contribution"]
-                         else "Отзываем свой взнос.")
-        elif kind == "LEVER" and item["value"] != before["levers"][item["lever_id"]]:
-            parts.append(f"Вносим поправку «{condition(item).rstrip('.')}».")
-        elif kind == "DEMAND":
-            target = item["target"]
-            if item["demand_type"] == "pledge":
-                parts.append(f"Просим сторону «{target}» внести {amount(item['value'])}.")
-            else:
-                parts.append(f"Предлагаем стороне «{target}» согласовать условие «{condition(item).rstrip('.')}».")
-        elif kind == "DEMAND_RESPONSE":
-            demand = demands[item["demand_id"]]
-            parts.append(f"{decisions[item['decision']]} требование «{demand['title']}» стороны «{demand['from']}».")
-        elif kind == "DEMAND_WITHDRAWN":
-            demand = demands[item["demand_id"]]
-            parts.append(f"Отзываем требование «{demand['title']}» к стороне «{demand['target']}».")
-    return " ".join(parts)
 
 
 def render_profile(profile, state, speaker):

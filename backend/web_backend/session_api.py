@@ -11,6 +11,8 @@ from uuid import UUID, uuid4
 
 from fastapi import Body, Header, Query, Request, Response
 
+from negotiation_game.delivery import prepare_instructions, strategy_with_preview
+
 from .game_contract import (ERROR_RESPONSES, ApiError, EventPage, GameSnapshot, Instruction, InstructionAccepted, ManualInput,
                             SetupSettings, SPEECH_PHASES, validate_setup_settings)
 from .sessions import COOKIE, SESSION_TTL, GameSession, SessionStore, error, logger, now
@@ -130,6 +132,26 @@ def register_session_routes(app, games):
         values, errors = validate_setup_settings(settings)
         if errors:
             raise error(422, "INVALID_SETTINGS", "Проверьте настройки ролей.", errors)
+        instructions = {role["role_id"]: text for role in values["roles"]
+                        if (text := (role.get("answers") or {}).get("custom_instructions"))}
+        if instructions:
+            revision = session.state["last_event_id"]
+            try:
+                model = games.factory(next(iter(instructions)), 0.0)
+            except Exception as exc:
+                logger.warning("Модель для проверки инструкций недоступна (%s)", type(exc).__name__)
+                model = None
+            previews = await prepare_instructions(instructions, model)
+            # A different tab may have saved, started or cancelled the draft during the model request.
+            session = games.require(game_id, request)
+            if session.state["status"] != "draft":
+                raise error(409, "SETTINGS_LOCKED", "Настройки партии больше нельзя изменить.")
+            if session.state["last_event_id"] != revision:
+                raise error(409, "SETTINGS_CHANGED", "Настройки изменились в другой вкладке. Проверьте анкету ещё раз.")
+            for role in values["roles"]:
+                if preview := previews.get(role["role_id"]):
+                    role["instruction_preview"] = preview.model_dump()
+                    role["strategy"] = strategy_with_preview(role["strategy"], preview)
         session.state["settings"] = values
         session.record["settings_saved"] = True
         session.emit("settings.saved")

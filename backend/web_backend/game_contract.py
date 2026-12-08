@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Strict
 
 from consequences_model import forecast
 from consequences_model.catalog import HORIZON_MONTHS, SUBSYSTEM_LABELS, TIMELINE_MONTHS
+from negotiation_game.delivery import InstructionPreview
 from negotiation_game.engine import _get_default_settings
 from negotiation_game.rules import is_owner
 
@@ -149,6 +150,7 @@ class SavedRoleSettings(RoleSettings):
     strategy: str | None = None
     answers: dict[str, Answer] | None = Field(default=None, exclude_if=lambda value: value is None)
     spent_on_conditions_rub: int
+    instruction_preview: InstructionPreview | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SavedSettings(BaseModel):

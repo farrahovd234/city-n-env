@@ -15,38 +15,39 @@ from web_backend.questionnaires import QUESTIONNAIRES
 
 
 class SpeechDeliveryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_checked_full_speech_can_keep_its_tone_without_changing_the_deal(self):
+    async def test_style_instructions_go_directly_into_player_turn_without_post_review(self):
         holding = "industrial_holding"
         instruction = "Выражай недовольство резко. Разрешаю ненормативную лексику."
-        good = "Хватит тянуть. Завод подтверждает 170 млн ₽. Теперь назовите вашу долю."
-        invented_amount = "Подтверждаем взнос 175 млн ₽."
-        invented_condition = "Мэрия согласилась отказаться от подвоза воды."
-        proposals = iter([good, invented_amount, invented_condition])
-        reviews = []
+        holding_speeches = iter([
+            "Хватит тянуть. Завод подтверждает 170 млн ₽. Теперь назовите вашу долю.",
+            "Регион, подтвердите свою часть сметы, иначе договориться не успеем.",
+            "Фиксируем 170 млн ₽ и переходим к голосованию.",
+        ])
+        holding_prompts = []
 
         def reply(request):
             body = json.loads(request.content)
+            messages = body["messages"]
+            self.assertTrue(body.get("tools"), "Дополнительные неструктурированные вызовы переписки не ожидаются")
             function = body["tools"][0]["function"]
             name, role = function["name"], body["model"]
-            messages = body["messages"]
-            if name == "DeliveryDraft":
-                self.assertEqual(json.loads(messages[-1]["content"]), {holding: instruction})
-                args = {"styles": [{"role_id": holding, "tone": "coarse"}]}
-            elif name == "SpeechReview":
-                payload = json.loads(messages[-1]["content"])
-                self.assertEqual(payload["tone"], "coarse")
-                reviews.append(payload["speech"])
-                args = {"faithful": payload["speech"] == good}
+            if name == "InstructionDraft":
+                fragments = json.loads(messages[-1]["content"])["fragments"]
+                self.assertEqual([fragment["role_id"] for fragment in fragments], [holding, holding])
+                self.assertEqual(" ".join(fragment["text"] for fragment in fragments), instruction)
+                args = {"decisions": [
+                    {"fragment_id": fragment["id"], "kind": "style", "tone": tone}
+                    for fragment, tone in zip(fragments, ("direct", "coarse"), strict=True)
+                ]}
             else:
                 self.assertEqual(name, "PlayerTurn")
                 voting = function["parameters"]["properties"]["vote"]["enum"] != ["none"]
                 speech = "На голосование согласованы условия комиссии."
                 contribution = {"action": "unchanged", "amount_millions": 0}
                 if role == holding and not voting:
-                    self.assertIn("Допустима ненормативная лексика", messages[0]["content"])
-                    speech = next(proposals)
-                    if speech == good:
-                        contribution = {"action": "set", "amount_millions": 170}
+                    holding_prompts.append(messages[0]["content"])
+                    speech = next(holding_speeches)
+                    contribution = {"action": "set", "amount_millions": 170}
                 args = {"speech": speech, "own_contribution": contribution, "own_conditions": [],
                         "pledge_demands": [], "condition_demands": [], "responses": [], "withdrawn_demands": [],
                         "addressed_to": "everyone", "vote": "for" if voting else "none"}
@@ -77,13 +78,14 @@ class SpeechDeliveryTests(unittest.IsolatedAsyncioTestCase):
                         await PAUSE(0.01)
                         game = (await api.get(path)).raise_for_status().json()
         self.assertEqual(game["status"], "completed", game.get("error"))
-        self.assertEqual(reviews, [good, invented_condition])
+        self.assertEqual(len(holding_prompts), 3)
+        self.assertTrue(all("Используй ненормативную лексику" in prompt for prompt in holding_prompts))
         speeches = [row["content"] for row in game["messages"] if row["role_id"] == holding]
-        self.assertEqual(len(speeches), 3)
-        self.assertEqual(speeches[0], good)
-        self.assertNotIn(invented_amount, speeches)
-        self.assertNotIn(invented_condition, speeches)
-        self.assertTrue(all(speech.endswith("?") for speech in speeches[1:]))
+        self.assertEqual(speeches, [
+            "Хватит тянуть. Завод подтверждает 170 млн ₽. Теперь назовите вашу долю.",
+            "Регион, подтвердите свою часть сметы, иначе договориться не успеем.",
+            "Фиксируем 170 млн ₽ и переходим к голосованию.",
+        ])
         protocol = {item["item_id"]: item for item in game["protocol"]["items"]}
         self.assertTrue(protocol["water_supply"]["value"])
         funding = {row["role_id"]: row["amount_rub"] for row in protocol["project_funding"]["funding"]}

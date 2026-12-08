@@ -275,5 +275,19 @@
       </div>
     </form>
   </dialog>
+
+  <dialog class="app-dialog instruction-preview-dialog" id="instruction-preview-dialog" aria-labelledby="instruction-preview-title" aria-describedby="instruction-preview-copy">
+    <form method="dialog">
+      <header>
+        <h2 id="instruction-preview-title" tabindex="-1" autofocus>Как игра поняла инструкции</h2>
+        <p id="instruction-preview-copy">Проверьте, как стороны будут говорить и действовать. Чтобы уточнить инструкцию, вернитесь к анкете и разделите разные пожелания на отдельные предложения.</p>
+      </header>
+      <ul class="instruction-preview-roles" id="instruction-preview-roles" aria-label="Инструкции по сторонам" tabindex="0"></ul>
+      <div class="dialog-actions">
+        <button type="submit" class="dialog-btn" value="cancel">Вернуться к анкетам</button>
+        <button type="submit" class="dialog-btn dialog-btn-primary" value="confirm">Начать переговоры</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

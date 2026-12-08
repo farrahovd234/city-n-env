@@ -10,13 +10,11 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 from langchain_core.exceptions import OutputParserException
-from openai import APIError
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from .delivery import (
-    DeliveryDraft, SpeechReview, accepted_review, accepted_styles, review_request,
-    speech_numbers_match, style_instructions, style_request,
+    InstructionPreview, prepare_instructions, strategy_with_preview, style_instructions,
 )
 from .schemas import (
     PlayerTurn, player_turn_tool_schema,
@@ -25,7 +23,6 @@ from .schemas import (
 from .rules import prepare_player_turn, is_owner, project_funding, questionnaire_game
 from .run_store import RunStore
 from .report import (
-    describe_validated_move,
     format_money,
     render_profile,
     render_player_levers,
@@ -243,7 +240,7 @@ class NegotiationEngine:
         allow_abstain = "contribution_cap" not in state["players"][current["name"]]
         questionnaire_speech = not allow_abstain and not voting
         role_id = current["profile"]["id"]
-        tone = self._role_tones.get(role_id) if questionnaire_speech else None
+        preview = self._instruction_previews.get(role_id) if questionnaire_speech else None
         voting_choices = "for/against/abstain" if allow_abstain else "for/against"
         llm = current["llm"]
         timeout = float(getattr(self, "request_timeout_seconds", 60))
@@ -318,10 +315,12 @@ class NegotiationEngine:
         if rules:
             role += "\nРЕГЛАМЕНТ ЗАСЕДАНИЯ:\n" + rules + "\n"
         if questionnaire_speech:
+            tone = preview.tone if preview is not None else "neutral"
+            guidance = preview.guidance if preview is not None else None
             role += ("\nИстория показывает позиции других участников. Реагируй на них от своей роли. "
                      "Чужой взнос, бюджет и условия не описывай от первого лица. "
                      "Сформулируй своё требование или вопрос, не переписывая чужую реплику.\n"
-                     + style_instructions(tone or "neutral") + "\n")
+                     + style_instructions(tone, guidance) + "\n")
         other_speeches = [row["command"] for row in getattr(self, "_live_history", [])
                           if row["speaker"] != current["name"] and row["command"]
                           and row["action"].get("status") != "position_preserved"]
@@ -383,19 +382,6 @@ class NegotiationEngine:
                               "vote": None, "status": "invalid_response", "applied": [],
                               "message": "Ход пропущен: корректный ответ не получен.",
                               "comment": "Корректный голос не получен.", "target": None}
-            if tone is not None:
-                neutral = describe_validated_move(action, state) or self._reserve_speech(current)
-                facts = (f"Решение в этом ходе: {neutral}\n\n"
-                         + render_draft_treaty(candidate, levers_config, total_cost))
-                result = None
-                if speech_numbers_match(answer.speech, facts):
-                    result = await self._delivery_request(
-                        {**current, "llm": llm}, SpeechReview, turn, "Проверка реплики",
-                        review_request(current["name"], answer.speech, facts, tone),
-                    )
-                if not accepted_review(result):
-                    answer = answer.model_copy(update={"speech": neutral})
-                    action["message"] = neutral
             state.clear()
             state.update(candidate)
             return answer, action
@@ -411,28 +397,25 @@ class NegotiationEngine:
                 return follow_up
         return "Что нам осталось согласовать перед голосованием?"
 
-    async def _delivery_request(self, current, schema, turn, phase, messages):
-        """Разбор и проверка подачи опциональны для уже валидного игрового хода."""
-        llm = current["llm"].with_structured_output(schema, method="function_calling", include_raw=True)
-        try:
-            async with asyncio.timeout(min(8.0, float(getattr(self, "request_timeout_seconds", 60)))):
-                return await self._invoke_model({**current, "llm": llm}, phase, turn, messages)
-        except (TimeoutError, APIError, OutputParserException, RuntimeError):
-            return None
-
-    async def _resolve_role_tones(self, players):
-        instructions = {role["role_id"]: text for role in self.initial_roles
-                        if (text := (role.get("answers") or {}).get("custom_instructions"))}
-        if not instructions:
-            return {}
-        current = next(player for player in players if player["profile"]["id"] in instructions)
-        result = await self._delivery_request(current, DeliveryDraft, 0, "Разбор тона анкет", style_request(instructions))
-        styles = accepted_styles(result)
-        tones = {role_id: "neutral" for role_id in instructions}
-        for style in styles:
-            if style.role_id in tones and sum(item.role_id == style.role_id for item in styles) == 1:
-                tones[style.role_id] = style.tone
-        return tones
+    async def _load_instruction_previews(self, players):
+        missing = {}
+        for role in self.initial_roles:
+            instruction = (role.get("answers") or {}).get("custom_instructions")
+            if not instruction:
+                continue
+            role_id = role["role_id"]
+            saved = role.get("instruction_preview")
+            if saved is not None:
+                self._instruction_previews[role_id] = InstructionPreview.model_validate(saved)
+            else:
+                missing[role_id] = instruction
+        if missing:
+            model = next(player["llm"] for player in players if player["profile"]["id"] in missing)
+            self._instruction_previews.update(await prepare_instructions(missing, model))
+        for player in players:
+            role_id = player["profile"]["id"]
+            if preview := self._instruction_previews.get(role_id):
+                player["prompt"] = strategy_with_preview(player["prompt"], preview)
 
     async def _invoke_model(self, current: dict, phase: str, turn: int, messages: list):
         call = {
@@ -1225,7 +1208,7 @@ class NegotiationEngine:
         self._rag_audit = []
         self._debug_calls = []
         self._debug_initial_state = None
-        self._role_tones = {}
+        self._instruction_previews = {}
         self._run_store = None
         history = []
         state = None
@@ -1251,7 +1234,7 @@ class NegotiationEngine:
                 await session.begin_phase("positions")
             async with asyncio.timeout(game_timeout if session is None else None):
                 if session is not None and session.uses_questionnaires:
-                    self._role_tones = await self._resolve_role_tones(players)
+                    await self._load_instruction_previews(players)
                 turn_counter = await self._run_phase1(players, state, history, rules, 0, levers_config, total_cost)
                 if session is not None:
                     await session.begin_phase("negotiation")

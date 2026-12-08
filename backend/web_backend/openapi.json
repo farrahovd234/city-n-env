@@ -1823,6 +1823,85 @@
         ],
         "title": "InstructionAccepted"
       },
+      "InstructionFragment": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "blocked",
+              "unclear",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "style",
+                  "strategy"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "status"
+        ],
+        "title": "InstructionFragment"
+      },
+      "InstructionPreview": {
+        "properties": {
+          "tone": {
+            "type": "string",
+            "enum": [
+              "neutral",
+              "formal",
+              "direct",
+              "casual",
+              "playful",
+              "coarse"
+            ],
+            "title": "Tone",
+            "default": "neutral"
+          },
+          "guidance": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guidance"
+          },
+          "fragments": {
+            "items": {
+              "$ref": "#/components/schemas/InstructionFragment"
+            },
+            "type": "array",
+            "title": "Fragments"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fragments"
+        ],
+        "title": "InstructionPreview"
+      },
       "ManualSettings": {
         "properties": {
           "mode": {
@@ -2567,6 +2646,16 @@
           "spent_on_conditions_rub": {
             "type": "integer",
             "title": "Spent On Conditions Rub"
+          },
+          "instruction_preview": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InstructionPreview"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,

@@ -105,11 +105,14 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
                     "model": role, "choices": [{"index": 0, "finish_reason": "stop",
                                                 "message": {"role": "assistant", "content": content}}]})
             function = body["tools"][0]["function"]
-            if function["name"] in {"DeliveryDraft", "SpeechReview"}:
-                arguments = {"styles": []} if function["name"] == "DeliveryDraft" else {"faithful": True}
+            if function["name"] == "InstructionDraft":
+                fragments = json.loads(body["messages"][-1]["content"])["fragments"]
+                arguments = {"decisions": [{"fragment_id": fragment["id"], "kind": "strategy"}
+                                           for fragment in fragments]}
                 response = tool_reply(arguments).json()
                 response["choices"][0]["message"]["tool_calls"][0]["function"]["name"] = function["name"]
                 return httpx.Response(200, json=response)
+            self.assertEqual(function["name"], "PlayerTurn")
             parameters = function["parameters"]
             properties = parameters["properties"]
             voting = properties["vote"]["enum"] != ["none"]
