@@ -96,6 +96,7 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
         model_votes = []
         repeated_city_position = ("Заморозка тарифов — наше условие. Давайте отдельно решим, "
                                   "как обеспечить жителей водой и уложиться в городской бюджет.")
+        revised_region_position = "Регион подтверждает взнос 90 млн ₽ при закреплении налоговых льгот."
 
         async def reply(request):
             body = json.loads(request.content)
@@ -122,13 +123,14 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
             await let_model_reply.wait()
             condition = {"city_administration": "water_supply", "environmental_ngo": "open_sensors",
                          "regional_government": "tax_relief"}.get(role)
-            city_opening = role == "city_administration" and any(
-                "ИДЕТ ЭТАП 1:" in message["content"] for message in body["messages"])
+            opening = any("ИДЕТ ЭТАП 1:" in message["content"] for message in body["messages"])
+            city_opening = role == "city_administration" and opening
             bargaining = any("ЭТАП 2 ИЗ 3" in message["content"] for message in body["messages"])
             correction = any("Ответ не применён." in message["content"] for message in body["messages"])
             speech = ("Регион: стартовая позиция и требования. Предлагаю разделить ответственность (shared) "
                       "и предоставить налоговые льготы (tax_relief: true). Признание вины — только shared."
-                      if role == "regional_government"
+                      if role == "regional_government" and opening
+                      else revised_region_position if role == "regional_government" and bargaining and correction
                       else f"Позиция стороны {role}.")
             if bargaining and role in {"city_administration", "regional_government"} and not correction:
                 speech = repeated_city_position
@@ -244,7 +246,7 @@ class AgentQuestionnaireTests(unittest.IsolatedAsyncioTestCase):
                                      "Предлагаю разделить ответственность и предоставить налоговые льготы. "
                                      "Признание вины — только разделённая ответственность.")
                     self.assertEqual(messages[5]["content"], repeated_city_position)
-                    self.assertEqual(messages[7]["content"], messages[2]["content"])
+                    self.assertEqual(messages[7]["content"], revised_region_position)
                     votes_against = set(model_against or ())
                     accepted = (5 - len(votes_against)) >= 3
                     self.assertEqual(set(model_votes), set(CONTRIBUTIONS))

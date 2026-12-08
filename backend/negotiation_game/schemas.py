@@ -29,6 +29,16 @@ PUBLIC_CONDITIONS = {
     "guilt": {"shared": "разделённая ответственность", "holding": "ответственность холдинга", "city": "ответственность города"},
 }
 CONDITION_ASSIGNMENT = rf"\b({'|'.join(PUBLIC_CONDITIONS)})\s*[:=]\s*(true|false|shared|holding|city)\b"
+CUSTOM_INSTRUCTION_HEADING = "\n\nИндивидуальная инструкция от участника:\n"
+
+
+def strip_custom_instruction(prompt: str) -> tuple[str, bool]:
+    """Удаляет блок свободной инструкции из стратегии роли, сохраняя ответы анкеты."""
+    for marker in (CUSTOM_INSTRUCTION_HEADING, CUSTOM_INSTRUCTION_HEADING.strip()):
+        idx = prompt.find(marker)
+        if idx != -1:
+            return prompt[:idx].rstrip(), True
+    return prompt, False
 
 
 def public_speech(speech: str, speaker: str) -> str:
@@ -43,11 +53,15 @@ def public_speech(speech: str, speaker: str) -> str:
 
 
 def repeats_position(speech: str, earlier_speech: str) -> bool:
-    """Определяет длинный дословный перенос чужой позиции в новую реплику."""
+    """Определяет дословное повторение чужой или собственной прошлой реплики."""
     words = re.findall(r"\w+", speech.casefold())
-    if len(words) < 12:
+    if len(words) < 6:
         return False
     earlier = re.findall(r"\w+", earlier_speech.casefold())
+    if words == earlier:
+        return True
+    if len(words) < 12:
+        return False
     match = SequenceMatcher(None, words, earlier, autojunk=False).find_longest_match()
     return match.size >= 12 and (
         match.size * 2 >= len(words)

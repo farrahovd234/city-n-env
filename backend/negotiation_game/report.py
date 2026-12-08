@@ -122,7 +122,7 @@ def render_state(state: dict, levers_config: list[dict], total_cost: float) -> s
     """Отрисовывает публичный Стол переговоров (калькулятор бюджета + доска условий + требования) для всех игроков."""
     calc_block = render_calculator(state, total_cost)
 
-    lines = [calc_block, "\n📋 ДОСКА ДОГОВОРЕННОСТЕЙ И НЕФИНАНСОВЫХ КРУТИЛОК:"]
+    lines = [calc_block, "\n📋 ДОСКА УСЛОВИЙ ПРОТОКОЛА:"]
     current_levers = state.get("levers", {})
     for lev in levers_config:
         lid = lev["id"]
@@ -154,12 +154,12 @@ def render_state(state: dict, levers_config: list[dict], total_cost: float) -> s
 
 
 def render_draft_treaty(state: dict, levers_config: list[dict], total_cost: float) -> str:
-    """Формирует официальный текст Проекта Соглашения для голосования в чистом Markdown."""
+    """Формирует официальный текст проекта протокола для голосования в чистом Markdown."""
     total_c, deficit = project_funding(state, total_cost)
     total_s = sum(v["share"] for v in state["players"].values() if v.get("share") is not None)
 
     lines = [
-        "> **Официальный проект соглашения**, сформированный сторонами для поименного голосования.\n",
+        "> **Официальный проект протокола**, сформированный сторонами для поименного голосования.\n",
         "### 1. Финансовый план реконструкции очистных сооружений",
         "| Сторона | Согласованный взнос | Доля в проекте |",
         "| :--- | :--- | :--- |",
@@ -239,7 +239,7 @@ def render_voter_checklist(speaker: str, profile: dict, state: dict, levers_conf
 
     lines = [
         f"🎯 ПЕРСОНАЛЬНЫЙ ЧЕК-ЛИСТ ДЛЯ СТОРОНЫ: @{speaker}",
-        f"1. Твои затраты: взнос {format_money(my_contrib)} + спецобязательства {format_money(my_spent_levers)} = {format_money(my_contrib + my_spent_levers)} (из бюджета {format_money(base_budget)}).",
+        f"1. Твои затраты: взнос {format_money(my_contrib)} + обязательства {format_money(my_spent_levers)} = {format_money(my_contrib + my_spent_levers)} (из бюджета {format_money(base_budget)}).",
         f"2. {financial_line}",
         f"3. Статус бюджета проекта: {deficit_info}.",
         "4. Статус ключевых нефинансовых пунктов (обрати внимание на утвержденные гарантии в Разделе 2 выше!):",
@@ -277,6 +277,13 @@ def render_voter_checklist(speaker: str, profile: dict, state: dict, levers_conf
     return "\n".join(lines)
 
 
+DEMAND_DECISION_LABELS = {
+    "accept": "принято",
+    "reject": "отклонено",
+    "counter": "встречное предложение",
+}
+
+
 def render_history(history: list) -> str:
     if not history:
         return "(начало переговоров)"
@@ -293,22 +300,33 @@ def render_history(history: list) -> str:
             app = action.get("applied", [])
             details = []
             for a in app:
-                if a.get("kind") == "PLEDGE":
+                kind = a.get("kind")
+                if kind == "PLEDGE":
                     c_val = a.get("contribution")
                     s_val = a.get("share", 0)
                     details.append(f"Взнос: {format_money(c_val)} ({s_val:g}%)")
-                elif a.get("kind") == "LEVER":
+                elif kind == "LEVER":
                     val_str = "ВКЛЮЧЕНО" if a.get("value") is True else ("ВЫКЛЮЧЕНО" if a.get("value") is False else str(a.get("value")))
                     details.append(f"{a.get('title')}: {val_str}")
-                elif a.get("kind") == "DEMAND":
+                elif kind == "DEMAND":
                     d_type = a.get("demand_type")
                     t_p = a.get("target", "всем")
+                    d_id = f" {a['id']}" if a.get("id") else ""
+                    counter = f" на {a['counter_to']}" if a.get("counter_to") else ""
+                    prefix = f"Встречное требование{d_id} ({counter.strip()})" if counter else f"Требование{d_id}"
                     if d_type == "pledge":
-                        details.append(f"Требование к @{t_p}: взнос {format_money(a.get('value'))}")
+                        details.append(f"{prefix} к @{t_p}: взнос {format_money(a.get('value'))}")
                     else:
                         val_str = "ВКЛ" if a.get("value") is True else ("ВЫКЛ" if a.get("value") is False else str(a.get("value")))
-                        details.append(f"Требование к @{t_p}: {a.get('title')} ({val_str})")
-                elif a.get("kind") == "REJECTED":
+                        details.append(f"{prefix} к @{t_p}: {a.get('title')} ({val_str})")
+                elif kind == "DEMAND_RESPONSE":
+                    d_id = a.get("demand_id", "")
+                    decision = a.get("decision", "")
+                    label = DEMAND_DECISION_LABELS.get(decision, decision)
+                    details.append(f"Ответ на требование {d_id}: {label} ({decision})")
+                elif kind == "DEMAND_WITHDRAWN":
+                    details.append(f"Отозвано требование {a.get('demand_id', '')}")
+                elif kind == "REJECTED":
                     details.append(f"⚠️ {a.get('reason')}")
 
             detail_str = f" [{'; '.join(details)}]" if details else ""
@@ -348,6 +366,12 @@ def format_action_badge(actions: list) -> str:
                 v = a.get("value")
                 v_str = "вкл" if v is True else ("выкл" if v is False else str(v))
                 items.append(f"Требование к @{target}: {a.get('title')} ({v_str})")
+        elif k == "DEMAND_RESPONSE":
+            decision = a.get("decision", "")
+            label = DEMAND_DECISION_LABELS.get(decision, decision)
+            items.append(f"Ответ на {a.get('demand_id', '')}: {label}")
+        elif k == "DEMAND_WITHDRAWN":
+            items.append(f"Отозвано требование {a.get('demand_id', '')}")
     return f" 📝 *[{', '.join(items)}]*" if items else ""
 
 
@@ -388,11 +412,11 @@ def render_dialogue(history, state, voting_summary, total_cost, levers_config):
             is_lc = h.get("is_last_call", False)
 
             if is_lc and not has_announced_last_call:
-                lines.append("### 🔔 Финальный раунд согласования (Last Call)\n")
+                lines.append("### 🔔 Раунд поправок\n")
                 has_announced_last_call = True
 
             if is_lc:
-                sp_label = f"**[{t}] {sp} (Last Call):**"
+                sp_label = f"**[{t}] {sp} (Поправки):**"
             elif target:
                 sp_label = f"**[{t}] {sp} ➔ @{target}:**"
             else:
@@ -410,9 +434,9 @@ def render_dialogue(history, state, voting_summary, total_cost, levers_config):
     treaty_doc = render_draft_treaty(state, levers_config, total_cost)
 
     if phase3_items:
-        lines.append("\n---\n## 📋 Проект Соглашения сторон, вынесенный на голосование\n")
+        lines.append("\n---\n## 📋 Проект протокола сторон, вынесенный на голосование\n")
         lines.append(treaty_doc + "\n")
-        lines.append("\n---\n## 🗳️ ЭТАП 3. Поименное голосование по проекту Соглашения\n")
+        lines.append("\n---\n## 🗳️ ЭТАП 3. Поименное голосование по проекту протокола\n")
         for h in phase3_items:
             t = h["turn"]
             sp = h["speaker"]

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from consequences_model.catalog import TIMELINE_MONTHS
+from negotiation_game.schemas import CUSTOM_INSTRUCTION_HEADING
 
 from .scenario import ROLES
 
@@ -11,7 +12,6 @@ from .scenario import ROLES
 QUESTIONNAIRES = json.loads(Path(__file__).with_name("questionnaires.json").read_text(encoding="utf-8"))
 MILLION = 1_000_000
 MAX_CUSTOM_INSTRUCTIONS = 6000
-CUSTOM_INSTRUCTION_HEADING = "\n\nИндивидуальная инструкция от участника:\n"
 
 ROLE_DESCRIPTIONS = {
     "city_administration": (
