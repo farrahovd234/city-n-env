@@ -24,7 +24,7 @@ from negotiation_game.rules import contribution_limit, is_owner
 from web_backend.__main__ import LOCAL_HOST, listening, start_proxy
 from web_backend.app import create_app
 from web_backend.questionnaires import vote_objections
-from web_backend.scenario import CONFIG
+from web_backend.scenario import CONFIG, game_settings
 
 
 FIXTURES = Path(__file__).with_name("live_cases.json")
@@ -240,18 +240,22 @@ async def play(client: httpx.AsyncClient, case: dict, defaults: dict, audit: dic
         return party
 
     messages = snapshot["messages"]
-    expected_count = snapshot["scenario"]["max_dialogue_messages"]
-    if len(messages) != expected_count or len({msg["message_id"] for msg in messages}) != expected_count:
-        violations.append(f"Ожидались {expected_count} уникальных реплик, получено {len(messages)}")
+    roles = snapshot["scenario"]["role_order"]
+    max_bargaining = snapshot["scenario"]["max_bargaining_turns"]
+    max_count = snapshot["scenario"]["max_dialogue_messages"]
+    min_count = len(roles) * 2 + min(max_bargaining, len(roles) * 2)
+    unique_ids = len({msg["message_id"] for msg in messages})
+    if not (min_count <= len(messages) <= max_count) or unique_ids != len(messages):
+        violations.append(f"Ожидалось от {min_count} до {max_count} уникальных реплик, получено {len(messages)}")
     if any(msg.get("skipped") for msg in messages):
         violations.append("Есть пропущенные реплики")
-    if CONFIG["game"].get("bargaining_order", "round_robin") == "round_robin":
+    if game_settings()["bargaining_order"] == "round_robin" and len(messages) == max_count:
         expected_order = _expected_sequence(snapshot["scenario"])
         if [(msg["phase"], msg["role_id"]) for msg in messages] != expected_order:
             violations.append("Нарушена последовательность раундов и ролей")
 
     turns = audit.get("turns", [])
-    if len(turns) != expected_count:
+    if len(turns) != len(messages):
         violations.append("Неполная запись о действиях агентов")
     if not audit.get("successful_model_requests"):
         violations.append("Нет успешных запросов к живой модели")

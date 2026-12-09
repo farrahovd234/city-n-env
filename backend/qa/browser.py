@@ -477,7 +477,7 @@ async def check_outcome(case: OutcomeCase, context, provider_state):
     assert expected_paragraphs, "Газета пуста"
     await expect(page.locator("#final-text-content p")).to_have_text(expected_paragraphs)
 
-    expected_vote_status = "Протокол принят" if case.protocol_status == "accepted" else "Соглашение не достигнуто"
+    expected_vote_status = "Протокол принят" if case.protocol_status == "accepted" else "Протокол не принят"
     await expect(page.locator("#final-votes .vote-status")).to_have_text(expected_vote_status)
 
     photo = page.locator("#consequence-photo")

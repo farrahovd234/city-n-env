@@ -19,7 +19,7 @@ from .schemas import (
     normalize_player_turn, player_turn_examples, public_speech, repeats_position,
     strip_custom_instruction,
 )
-from .rules import prepare_player_turn, is_owner, project_funding, questionnaire_game
+from .rules import prepare_player_turn, is_owner, project_funding
 from .report import (
     format_money,
     render_profile,
@@ -706,8 +706,7 @@ class NegotiationEngine:
     def _build_prompt_phase2(speaker, player_prompt, profile, state, history, rules_prompt, turn_in_phase, max_phase_turns, global_turn, levers_config, total_cost):
         _, deficit = project_funding(state, total_cost)
         banner = f"ЭТАП 2 ИЗ 3: ПЕРЕГОВОРЫ И ТОРГ (Раунд {turn_in_phase} из {max_phase_turns})"
-        banner += (f" | ДЕФИЦИТ: {format_money(deficit)}"
-                   if deficit > (0 if questionnaire_game(state) else 1000) else " | БЮДЖЕТ СОБРАН")
+        banner += (f" | ДЕФИЦИТ: {format_money(deficit)}" if deficit > 0 else " | БЮДЖЕТ СОБРАН")
         incoming = []
         for demand in state.get("demands", []):
             if demand.get("target") != speaker or demand.get("status") != "pending":
@@ -969,7 +968,7 @@ class NegotiationEngine:
             )
 
             _, cur_deficit = project_funding(state, total_cost)
-            if cur_deficit > (0 if questionnaire_game(state) else 1000):
+            if cur_deficit > 0:
                 deficit_clause = (
                     f"⚠️ Дефицит сметы: {format_money(cur_deficit)}. "
                     "Торгуйся, отвечай на требования и предлагай компромиссное распределение взносов и условий."

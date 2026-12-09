@@ -4,7 +4,7 @@
 изменяют состояние.
 """
 
-from .rules import contribution_limit, is_owner, project_funding, questionnaire_game
+from .rules import contribution_limit, is_owner, project_funding
 
 
 def format_money(amount) -> str:
@@ -92,7 +92,7 @@ def render_calculator(state: dict, total_cost: float) -> str:
         player_rows.append(f"│ {name:<33} │ {c_str:<18} │ {s:>5.1f}% │{spent_str}")
 
     total_c, deficit = project_funding(state, total_cost)
-    if deficit > (0 if questionnaire_game(state) else 1000):
+    if deficit > 0:
         deficit_status = f"⚠️ ДЕФИЦИТ: {format_money(deficit)} (НЕ ЗАКРЫТ!)"
     else:
         deficit_status = "✅ ДЕФИЦИТ: 0 руб. (100% ЗАКРЫТ!)"
@@ -173,7 +173,7 @@ def render_draft_treaty(state: dict, levers_config: list[dict], total_cost: floa
 
     lines.append("")
     lines.append(f"* **Суммарно подтверждено:** {format_money(total_c)} из {format_money(total_cost)} ({total_s:g}%)")
-    if deficit > (0 if questionnaire_game(state) else 1000):
+    if deficit > 0:
         lines.append(f"* ⚠️ **Статус финансирования:** ДЕФИЦИТ {format_money(deficit)} (Остаточный дефицит бюджета)")
     else:
         lines.append("* ✅ **Статус финансирования:** БЮДЖЕТ ПОЛНОСТЬЮ ЗАКРЫТ (100% средств обеспечено)")

@@ -314,9 +314,9 @@
       const node = $(id);
       if (node.textContent !== message) node.textContent = message;
       node.hidden = !message;
-      if (id === 'setup-mode' || id === 'setup-auto-error') {
+      if (id === 'setup-mode') {
         const card = $('setup-card');
-        if (card) card.hidden = $('setup-mode').hidden && $('setup-auto-error').hidden;
+        if (card) card.hidden = $('setup-mode').hidden;
       }
     }
 
@@ -394,7 +394,6 @@
       $('live-journal').prepend($('journal-content'));
       this.notice('game-error');
       this.notice('setup-mode');
-      this.notice('setup-auto-error');
     }
 
     async restore() {
@@ -545,7 +544,6 @@
       const stored = localStorage.getItem(draftKey(this.game.game_id));
       let savedDraft;
       try { savedDraft = JSON.parse(stored); } catch (_) { savedDraft = null; }
-      this.notice('setup-auto-error');
       this.notice('setup-mode');
       const automatic = settings.setup_mode === 'automatic';
       this.draft = savedDraft?.answers ? savedDraft : {
@@ -666,15 +664,12 @@
       meter.hidden = false;
       meter.max = this.roles.length;
       meter.value = completed;
-      const failed = !$('setup-auto-error').hidden;
-      $('setup-card').dataset.state = failed ? 'error' : this.draft.mode === 'automatic' ? 'ready' : 'idle';
-      const message = failed
-        ? ''
-        : this.draft.mode === 'automatic'
-          ? 'Настройки пяти сторон готовы. Можно запускать партию.'
-          : this.draft.usedDefaults
-            ? 'Автонастройка применена.'
-            : '';
+      $('setup-card').dataset.state = this.draft.mode === 'automatic' ? 'ready' : 'idle';
+      const message = this.draft.mode === 'automatic'
+        ? 'Настройки пяти сторон готовы. Можно запускать партию.'
+        : this.draft.usedDefaults
+          ? 'Автонастройка применена.'
+          : '';
       this.notice('setup-mode', message);
       $('next-role').hidden = this.selectedRole === this.roles.at(-1).id;
     }
@@ -1204,7 +1199,7 @@
       const statusLabel = status === 'accepted'
         ? 'Протокол принят'
         : status === 'rejected'
-          ? 'Соглашение не достигнуто'
+          ? 'Протокол не принят'
           : 'Итоги голосования';
       container.append(element('p', statusLabel, 'vote-status'));
       const counts = element('dl', null, 'vote-totals');
