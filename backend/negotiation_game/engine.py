@@ -38,6 +38,10 @@ BARGAINING_ORDERS: tuple[BargainingOrder, ...] = ("round_robin", "dynamic")
 CONTENT_FILTER_REASONS = {"blacklist", "content_filter"}
 
 
+class _RepetitionError(ValueError):
+    """Реплика повторяет чужую или собственную прошлую позицию."""
+
+
 def validate_bargaining_config(max_rounds: Any, bargaining_order: Any) -> tuple[int, BargainingOrder]:
     if isinstance(max_rounds, bool) or not isinstance(max_rounds, int) or max_rounds < 1:
         raise ValueError("max_rounds должно быть целым числом не меньше 1.")
@@ -411,9 +415,9 @@ class NegotiationEngine:
                 answer = PlayerTurn.model_validate(normalized)
                 if not voting:
                     if any(repeats_position(answer.speech, text) for text in other_speeches):
-                        raise ValueError("speech повторяет чужую позицию. Напиши собственную реакцию от своей роли.")
-                    if any(repeats_position(answer.speech, text) for text in own_speeches):
-                        raise ValueError(
+                        raise _RepetitionError("speech повторяет чужую позицию. Напиши собственную реакцию от своей роли.")
+                    if any(repeats_position(answer.speech, text, same_speaker=True) for text in own_speeches):
+                        raise _RepetitionError(
                             "speech повторяет твою прошлую реплику. Сформулируй новый аргумент, поправку или вопрос."
                         )
                 candidate, action = prepare_player_turn(
@@ -446,6 +450,11 @@ class NegotiationEngine:
                             "При сомнении в корректности действия оставь списки пустыми и изложи публичную позицию. "
                             + ownership + "Вне голосования vote=none.\n"
                         )
+                        if isinstance(exc, _RepetitionError):
+                            repair_note += (
+                                "Напиши принципиально новую speech другими словами: отреагируй на последнюю реплику "
+                                "собеседников, уточни компромисс или задай прямой вопрос конкретной стороне.\n"
+                            )
                     request.append(HumanMessage(content=(
                         "Ответ не применён. Исправь весь PlayerTurn и верни один вызов функции.\n"
                         "Исходные аргументы JSON: " + json.dumps(repair, ensure_ascii=False)

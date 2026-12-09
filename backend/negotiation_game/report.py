@@ -131,7 +131,7 @@ def render_state(state: dict, levers_config: list[dict], total_cost: float) -> s
         cost_note = f" (списание с бюджета стороны: {format_money(lev['cost'])})" if lev.get("cost") else ""
 
         if lev["type"] == "bool":
-            status_mark = "✅ ВКЛЮЧЕНО" if val else "❌ НЕ ВКЛЮЧЕНО"
+            status_mark = "ВКЛЮЧЕНО" if val else "НЕ ВКЛЮЧЕНО"
             lines.append(f"  • [{status_mark}] {lev['title']} (В ведении: @{owner}{cost_note})")
         else:
             unit = " мес." if lev.get("type") == "int" else ""
@@ -189,13 +189,13 @@ def render_draft_treaty(state: dict, levers_config: list[dict], total_cost: floa
 
         if lev["type"] == "bool":
             if val:
-                lines.append(f"* ✅ **[УТВЕРЖДЕНО] {lev['title']}**")
+                lines.append(f"* **[ВКЛЮЧЕНО] {lev['title']}**")
                 lines.append(f"  * Гарант исполнения: @{owner}.{cost_info}")
                 if desc:
                     lines.append(f"  * Содержание: {desc}.")
             else:
-                lines.append(f"* ❌ **[НЕ ВКЛЮЧЕНО] {lev['title']}**")
-                lines.append(f"  * Сторона @{owner} не предоставила гарантий по данному обязательству.")
+                lines.append(f"* **[НЕ ВКЛЮЧЕНО] {lev['title']}**")
+                lines.append(f"  * Условие не включено в проект протокола (владелец: @{owner}).")
         else:
             if lev.get('type') == 'int':
                 lines.append(f"* ⏱️ **[УТВЕРЖДЕНО] {lev['title']}:** {val} мес.")
@@ -249,13 +249,13 @@ def render_voter_checklist(speaker: str, profile: dict, state: dict, levers_conf
         val = current_levers.get(lev["id"], lev.get("default"))
         l_type = lev.get("type", "bool")
         if l_type == "bool":
-            val_str = "УТВЕРЖДЕНО ✅" if val is True else "НЕ ПРИНЯТО ❌"
+            val_str = "ВКЛЮЧЕНО (да)" if val is True else "НЕ ВКЛЮЧЕНО (нет)"
         elif l_type == "int":
-            val_str = f"УТВЕРЖДЕНО ({val} мес.) ✅" if val else "НЕ ПРИНЯТО ❌"
+            val_str = f"ЗАФИКСИРОВАНО ({val} мес.)" if val else "НЕ ЗАДАНО"
         elif l_type == "str":
-            val_str = f"УТВЕРЖДЕНО ({val}) ✅" if val and str(val).lower() != "none" else "НЕ ОПРЕДЕЛЕНО ❌"
+            val_str = f"ЗАФИКСИРОВАНО ({val})" if val and str(val).lower() != "none" else "НЕ ОПРЕДЕЛЕНО"
         else:
-            val_str = f"УТВЕРЖДЕНО ({val}) ✅" if val else "НЕ ПРИНЯТО ❌"
+            val_str = f"ЗАФИКСИРОВАНО ({val})" if val else "НЕ ЗАДАНО"
         lines.append(f"   - {lev['title']}: {val_str}")
 
     my_demands = [d for d in state.get("demands", []) if d.get("from") == speaker]

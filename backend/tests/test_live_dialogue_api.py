@@ -258,6 +258,93 @@ class LiveDialogueAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(phase2_by_role["city_administration"], city_revised)
         self.assertEqual(phase2_by_role["regional_government"], region_revised)
 
+    async def test_own_speech_with_shared_stance_clause_is_allowed_while_near_duplicate_is_rejected(self):
+        ngo_opening = (
+            "Мы настаиваем на открытых датчиках круглосуточного контроля и снижении мощности завода "
+            "до семидесяти процентов на весь срок реконструкции городских очистных сооружений."
+        )
+        # Reuses a 12-word phrase containing "мы", yet contributes a genuinely new response to other roles.
+        ngo_phase2_new = (
+            "Холдинг и область, видим ваш шаг по финансированию и готовы поддержать график на тридцать шесть месяцев, "
+            "если администрация подтвердит подвоз питьевой воды, но мы настаиваем на открытых датчиках круглосуточного контроля "
+            "и снижении мощности завода до семидесяти процентов ради безопасности реки."
+        )
+        # Nearly identical rewrite of ngo_opening (>85% similarity) must still be rejected as self-repetition.
+        ngo_phase3_near_dup = (
+            "Мы настаиваем на открытых датчиках круглосуточного контроля и снижении мощности завода "
+            "до семидесяти процентов на весь период реконструкции городских очистных сооружений."
+        )
+        ngo_phase3_fresh = (
+            "С учётом подтверждённых условий протокола экологи готовы поддержать документ на голосовании, "
+            "если открытая публикация данных замеров останется в итоговой редакции."
+        )
+        # Near-verbatim cross-role copy (>85% similarity without first-person overlap in the longest run) must also be rejected.
+        city_opening = (
+            "Резерв бюджета составляет десять миллионов рублей при включённом подвозе воды. "
+            "Требую закрепить заморозку тарифов и вклад холдинга сто шестьдесят миллионов, срок тридцать шесть месяцев, вина обоюдная."
+        )
+        region_near_copy = (
+            "Резерв области составляет девяносто миллионов рублей при включённом подвозе воды. "
+            "Требую закрепить заморозку тарифов и вклад холдинга сто семьдесят миллионов, срок тридцать шесть месяцев, вина обоюдная."
+        )
+        region_fresh = (
+            "Область готова выделить семьдесят миллионов при подтверждении налоговых льгот и графика на три года."
+        )
+        ngo_retries = 0
+        region_retries = 0
+        voting_prompts = []
+        calls = 0
+
+        def reply(request):
+            nonlocal calls, ngo_retries, region_retries
+            calls += 1
+            body = json.loads(request.content)
+            role = body["model"]
+            voting = is_voting_request(body)
+            joined = "\n".join(msg["content"] for msg in body["messages"])
+            phase1 = "ЭТАП 1 ИЗ 3" in joined
+            phase2 = "ЭТАП 2 ИЗ 3" in joined
+            phase3 = "РАУНД 3: ПОПРАВКИ" in joined
+            correction = "Ответ не применён." in joined
+            if voting:
+                voting_prompts.append(joined)
+                speech = f"Голос стороны {role}."
+            elif phase1 and role == "city_administration":
+                speech = city_opening
+            elif phase1 and role == "regional_government":
+                if correction:
+                    region_retries += 1
+                speech = region_fresh if correction else region_near_copy
+            elif role == "environmental_ngo":
+                if correction:
+                    ngo_retries += 1
+                if phase1:
+                    speech = ngo_opening
+                elif phase2:
+                    speech = ngo_phase2_new
+                elif phase3:
+                    speech = ngo_phase3_fresh if correction else ngo_phase3_near_dup
+                else:
+                    speech = f"Уникальная реплика экологов {calls}."
+            else:
+                speech = f"Уникальная реплика вызова {calls} стороны {role}."
+            return player_turn_reply(role, speech=speech, voting=voting)
+
+        final = await self.run_game(reply)
+        self.assertEqual(final["status"], "completed", final.get("error"))
+        self.assertEqual(ngo_retries, 1)
+        self.assertEqual(region_retries, 1)
+        ngo_msgs = [row["content"] for row in final["messages"] if row["role_id"] == "environmental_ngo"]
+        self.assertEqual(ngo_msgs, [ngo_opening, ngo_phase2_new, ngo_phase3_fresh])
+        region_opening = next(
+            row["content"] for row in final["messages"]
+            if row["phase"] == "positions" and row["role_id"] == "regional_government"
+        )
+        self.assertEqual(region_opening, region_fresh)
+        for prompt in voting_prompts:
+            self.assertNotIn("НЕ ПРИНЯТО ❌", prompt)
+            self.assertNotIn("❌ **[НЕ ВКЛЮЧЕНО]", prompt)
+
     async def test_turn_system_prompt_is_single_concise_and_free_of_legacy_noise(self):
         captured = []
         voting_repair_prompts = []

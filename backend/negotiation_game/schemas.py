@@ -52,7 +52,7 @@ def public_speech(speech: str, speaker: str) -> str:
     return speech[:1].upper() + speech[1:]
 
 
-def repeats_position(speech: str, earlier_speech: str) -> bool:
+def repeats_position(speech: str, earlier_speech: str, *, same_speaker: bool = False) -> bool:
     """Определяет дословное повторение чужой или собственной прошлой реплики."""
     words = re.findall(r"\w+", speech.casefold())
     if len(words) < 6:
@@ -62,10 +62,15 @@ def repeats_position(speech: str, earlier_speech: str) -> bool:
         return True
     if len(words) < 12:
         return False
-    match = SequenceMatcher(None, words, earlier, autojunk=False).find_longest_match()
-    return match.size >= 12 and (
-        match.size * 2 >= len(words)
-        or any(word in {"мы", "наш", "наше", "наши", "нам", "мой"} for word in words[match.a:match.a + match.size])
+    matcher = SequenceMatcher(None, words, earlier, autojunk=False)
+    match = matcher.find_longest_match()
+    if (match.size >= 12 and match.size * 2 >= len(words)) or matcher.ratio() >= 0.85:
+        return True
+    if same_speaker:
+        return False
+    return match.size >= 12 and any(
+        word in {"мы", "наш", "наше", "наши", "нам", "мой"}
+        for word in words[match.a:match.a + match.size]
     )
 
 
