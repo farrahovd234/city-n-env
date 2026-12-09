@@ -7,13 +7,11 @@ import hmac
 import os
 import sqlite3
 from typing import Annotated
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from fastapi import Body, Header, Query, Request, Response
+from fastapi import Header, Query, Request, Response
 
-from .game_contract import (ERROR_RESPONSES, ApiError, EventPage, GameSnapshot, Instruction, InstructionAccepted, ManualInput,
-                            SetupSettings, SPEECH_PHASES, validate_setup_settings)
-from .instruction_setup import interpret_settings
+from .game_contract import ERROR_RESPONSES, ApiError, EventPage, GameSnapshot, SetupSettings, validate_setup_settings
 from .sessions import COOKIE, SESSION_TTL, GameSession, SessionStore, error, logger, now
 
 
@@ -28,10 +26,12 @@ class InteractiveGames:
         self.active = {}
         self.rag = None
         self.store = None
+        self.model_request_lock = asyncio.Lock()
 
     def initialize(self, rag):
         self.store = SessionStore(self.runs)
         self.rag = rag
+        self.model_request_lock = asyncio.Lock()
         for record in self.store.recover():
             session = GameSession(self.store, record, self.images)
             if record["result_input"]:
@@ -51,15 +51,15 @@ class InteractiveGames:
         record = self.store.get(game_id)
         if record is None:
             return None
-        owners = (request.cookies.get(name) for name in (COOKIE, GAME_OWNER_COOKIE))
-        if not any(owner and hmac.compare_digest(record["owner"], sha256(owner.encode()).hexdigest())
-                   for owner in owners):
+        credentials = (request.cookies.get(name) for name in (COOKIE, GAME_OWNER_COOKIE))
+        if not any(value and hmac.compare_digest(record["owner"], sha256(value.encode()).hexdigest())
+                   for value in credentials):
             raise error(404, "GAME_NOT_FOUND", NOT_FOUND)
         self.store.flush_failure(record)
         active = self.active.get(game_id)
         if active and not active[1].done():
             return active[0]
-        return GameSession(self.store, record, self.images)
+        return GameSession(self.store, record, self.images, options=self.options)
 
     def require(self, game_id, request):
         session = self.get(game_id, request)
@@ -69,22 +69,20 @@ class InteractiveGames:
 
     def create(self, request: Request, response: Response, key: str | None):
         key = require_key(key)
-        browser_owner = request.cookies.get(COOKIE)
-        owner = browser_owner or self.store.owner_token(key)
+        owner = request.cookies.get(COOKIE) or self.store.owner_token(key)
         digest = hmac.new(self.store.secret, f"{owner}:{key}".encode(), "sha256").hexdigest()
         game_id = UUID(hex=digest[:32], version=4).hex
         owner_hash = sha256(owner.encode()).hexdigest()
         existing = self.store.get(game_id)
-        session = (GameSession(self.store, existing, self.images) if existing else
-                   GameSession.create(self.store, owner_hash, game_id, self.images))
-        secure = request.url.scheme == "https" or os.getenv("CITY_N_SECURE_COOKIE") == "1"
-        max_age = int(SESSION_TTL.total_seconds())
+        session = (GameSession(self.store, existing, self.images, options=self.options) if existing else
+                   GameSession.create(self.store, owner_hash, game_id, self.images, options=self.options))
         location = f"{ROOT_PATH}/{game_id}"
-        response.set_cookie(COOKIE, owner, httponly=True, samesite="lax", secure=secure, max_age=max_age)
-        if not browser_owner:
-            # Two first requests can set different browser owners. Each draft keeps its own cookie.
-            response.set_cookie(GAME_OWNER_COOKIE, owner, path=location, httponly=True, samesite="lax",
-                                secure=secure, max_age=max_age)
+        secure = request.url.scheme == "https" or os.getenv("CITY_N_SECURE_COOKIE") == "1"
+        ttl = int(SESSION_TTL.total_seconds())
+        response.set_cookie(COOKIE, owner, httponly=True, samesite="lax", secure=secure, max_age=ttl)
+        # Concurrent first requests may set different browser owners. Retain access to each game.
+        response.set_cookie(GAME_OWNER_COOKIE, owner, httponly=True, samesite="lax", secure=secure, max_age=ttl,
+                            path=location)
         response.headers["Location"] = location
         response.status_code = 201
         return session.public()
@@ -99,7 +97,8 @@ class InteractiveGames:
                     if retry:
                         await session.calculate_result()
                     else:
-                        await session.play(self.factory, self.options, self.rag)
+                        await session.play(self.factory, self.options, self.rag,
+                                           model_request_lock=self.model_request_lock)
             except Exception:
                 logger.exception("Интерактивная партия %s прервана", game_id)
                 session.fail()
@@ -121,9 +120,45 @@ def require_key(key):
 
 
 KeyHeader = Annotated[str | None, Header(alias="Idempotency-Key")]
+SettingsRevisionHeader = Annotated[int | None, Header(alias="X-Settings-Revision", ge=0)]
 
 
 def register_session_routes(app, games):
+    @app.post(ROOT_PATH, status_code=201, response_model=GameSnapshot, responses=ERROR_RESPONSES)
+    async def create_game(request: Request, response: Response, key: KeyHeader = None):
+        if (await request.body()).strip():
+            raise error(
+                422,
+                "invalid_game_input",
+                "Создание партии не принимает тело запроса. Настройки задаются через PUT settings.",
+            )
+        return games.create(request, response, key)
+
+    @app.get(f"{ROOT_PATH}/{{game_id}}", response_model=GameSnapshot, responses=ERROR_RESPONSES)
+    async def get_game(game_id: str, request: Request):
+        return games.require(game_id, request).public()
+
+    @app.post(f"{ROOT_PATH}/{{game_id}}/cancel", response_model=GameSnapshot, responses=ERROR_RESPONSES)
+    async def cancel_game(game_id: str, request: Request, key: KeyHeader = None):
+        session = games.require(game_id, request)
+        cancelled = False
+
+        def apply():
+            nonlocal cancelled
+            if session.state["status"] in {"completed", "failed"}:
+                raise error(409, "GAME_ALREADY_FINISHED", "Партия уже завершена.")
+            if session.state["status"] != "cancelled":
+                session.state.update(status="cancelled", phase=None, pause_state="none", current_role_id=None)
+                session.emit("game.cancelled")
+                cancelled = True
+            return session.public()
+
+        result = session.command(require_key(key), "cancel", None, apply)
+        running = games.active.get(session.state["game_id"])
+        if cancelled and running:
+            running[1].cancel()
+        return result
+
     @app.put(f"{ROOT_PATH}/{{game_id}}/settings", response_model=GameSnapshot, responses=ERROR_RESPONSES)
     async def save_settings(game_id: str, settings: SetupSettings, request: Request):
         session = games.require(game_id, request)
@@ -132,49 +167,39 @@ def register_session_routes(app, games):
         values, errors = validate_setup_settings(settings)
         if errors:
             raise error(422, "INVALID_SETTINGS", "Проверьте настройки ролей.", errors)
-        if values.get("setup_mode") == "manual":
-            revision = session.state["last_event_id"]
-            await interpret_settings(values["roles"], games.factory, games.options["model_request_lock"])
-            session = games.require(game_id, request)
-            if session.state["status"] != "draft":
-                raise error(409, "SETTINGS_LOCKED", "Настройки зафиксированы после запуска.")
-            if session.state["last_event_id"] != revision:
-                raise error(409, "SETTINGS_CHANGED", "Анкеты изменились в другой вкладке. Проверьте ответы и сохраните снова.")
         session.state["settings"] = values
         session.record["settings_saved"] = True
         session.emit("settings.saved")
+        session.record["settings_revision"] = session.state["last_event_id"]
         session.save()
         return session.public()
 
     @app.post(f"{ROOT_PATH}/{{game_id}}/start", response_model=GameSnapshot, responses=ERROR_RESPONSES)
     async def start(game_id: str, request: Request, key: KeyHeader = None,
-                    settings_revision: Annotated[int | None, Header(alias="X-Settings-Revision", ge=0)] = None):
+                    settings_revision: SettingsRevisionHeader = None):
         key = require_key(key)
         session = games.require(game_id, request)
         started = False
 
         def apply():
             nonlocal started
+            if session.state["status"] == "cancelled" and session.state["phase"] is None:
+                raise error(409, "GAME_CANCELLED", "Партия отменена.")
             draft = session.state["status"] == "draft"
             if draft and not session.record.get("settings_saved"):
                 raise error(409, "SETTINGS_REQUIRED", "Сохраните настройки перед запуском игры.")
-            if session.state["status"] == "cancelled" and session.state["phase"] is None:
-                raise error(409, "GAME_CANCELLED", "Партия отменена.")
-
-            revision = session.state["last_event_id"] if draft else session.record.get("started_settings_revision")
             if settings_revision is not None:
-                if revision is None:
-                    # Previously started sessions only recorded the revision in the event journal.
-                    revision = next((event["event_id"] for event in reversed(session.record["events"])
-                                     if event["type"] == "settings.saved"), None)
-                if settings_revision != revision:
-                    message = "Настройки изменились в другой вкладке. " + (
-                        "Нажмите «Готово», чтобы запустить партию со своими ответами." if draft
-                        else "Партия уже запущена с другой версией анкет.")
+                current = session.record.get("settings_revision")
+                if current is None:
+                    current = next((event["event_id"] for event in reversed(session.record["events"])
+                                    if event["type"] == "settings.saved"), None)
+                if settings_revision != current:
+                    message = ("Настройки изменились в другой вкладке. "
+                               + ("Нажмите «Готово», чтобы сохранить свою анкету." if draft
+                                  else "Партия уже запущена с другой версией анкеты."))
                     raise error(409, "SETTINGS_CHANGED", message)
             if draft:
-                session.record["started_settings_revision"] = revision
-                session.state.update(status="running", phase="positions")
+                session.state.update(status="running", phase="positions", scenario=session.draft_scenario())
                 session.emit("phase.changed")
                 started = True
             return session.public()
@@ -213,49 +238,6 @@ def register_session_routes(app, games):
     async def resume(game_id: str, request: Request, key: KeyHeader = None):
         return await set_pause(game_id, request, key, False)
 
-    @app.post(f"{ROOT_PATH}/{{game_id}}/inputs/{{input_id}}", response_model=GameSnapshot, responses=ERROR_RESPONSES)
-    async def input_reply(game_id: str, input_id: str, request: Request,
-                          body: Annotated[ManualInput, Body()], key: KeyHeader = None):
-        session = games.require(game_id, request)
-        data = body.model_dump()
-
-        def apply():
-            pending = session.state["pending_input"]
-            if not pending or pending["input_id"] != input_id or pending["type"] != data["type"]:
-                raise error(409, "INPUT_CLOSED", "Этот запрос ввода больше недоступен.")
-            if session.state["pause_state"] != "none":
-                raise error(409, "GAME_PAUSED", "Продолжите игру перед отправкой ответа.")
-            session.reply = data
-            session.state["pending_input"] = None
-            session.emit("input.resolved")
-            return session.public()
-
-        return session.command(require_key(key), f"input:{input_id}", data, apply)
-
-    @app.post(f"{ROOT_PATH}/{{game_id}}/roles/{{role_id}}/instructions", response_model=InstructionAccepted,
-              responses=ERROR_RESPONSES)
-    async def instructions(game_id: str, role_id: str, body: Instruction, request: Request, key: KeyHeader = None):
-        session = games.require(game_id, request)
-
-        def apply():
-            state = session.state
-            role = next((role for role in state["settings"]["roles"] if role["role_id"] == role_id), None)
-            if role is None:
-                raise error(404, "ROLE_NOT_FOUND", "Роль не найдена.")
-            if session.uses_questionnaires:
-                raise error(409, "INSTRUCTION_UNAVAILABLE", "Стратегии агентов задаются в анкетах до запуска партии.")
-            if (state["status"] != "running" or state["phase"] not in SPEECH_PHASES
-                    or role["control_mode"] != "ai"):
-                raise error(409, "INSTRUCTION_UNAVAILABLE", "Инструкция доступна для следующего хода AI-роли.")
-            if state["phase"] == "amendments" and state["current_role_id"]:
-                order = state["scenario"]["role_order"]
-                if order.index(role_id) <= order.index(state["current_role_id"]):
-                    raise error(409, "INSTRUCTION_UNAVAILABLE", "Роль уже начала последний ход.")
-            session.record["instructions"].setdefault(role_id, []).append(body.content)
-            return {"instruction_id": uuid4().hex, "applies_to": "next_unstarted_speech"}
-
-        return session.command(require_key(key), f"instruction:{role_id}", body.model_dump(), apply)
-
     @app.post(f"{ROOT_PATH}/{{game_id}}/retry-result", response_model=GameSnapshot,
               responses={**ERROR_RESPONSES, 503: {"model": ApiError}})
     async def retry_result(game_id: str, request: Request, key: KeyHeader = None):
@@ -278,24 +260,3 @@ def register_session_routes(app, games):
         if started:
             games.launch(session, retry=True)
         return result
-
-
-def cancel_interactive(games, session, key):
-    cancelled = False
-
-    def apply():
-        nonlocal cancelled
-        if session.state["status"] in {"completed", "failed"}:
-            raise error(409, "GAME_ALREADY_FINISHED", "Партия уже завершена.")
-        if session.state["status"] != "cancelled":
-            session.state.update(status="cancelled", phase=None, pause_state="none", pending_input=None,
-                                 current_role_id=None)
-            session.emit("game.cancelled")
-            cancelled = True
-        return session.public()
-
-    result = session.command(require_key(key), "cancel", None, apply)
-    running = games.active.get(session.state["game_id"])
-    if cancelled and running:
-        running[1].cancel()
-    return result

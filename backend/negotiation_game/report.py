@@ -4,20 +4,7 @@
 изменяют состояние.
 """
 
-from .rules import contribution_limit, is_owner, project_funding, questionnaire_game
-
-
-def render_partial_report(history, state, total_cost, levers_config, status, error=None) -> str:
-    """Промежуточный отчёт не объявляет протокол принятым или отклонённым."""
-    labels = {"running": "Игра выполняется", "failed": "Игра прервана из-за ошибки",
-              "cancelled": "Игра отменена"}
-    lines = ["# Промежуточный отчёт игры", "", f"**Статус: {labels[status]}**",
-             "Голосование не завершено. Итоговый результат не определён."]
-    if error:
-        lines.extend(["", f"Причина: {error}"])
-    lines.extend(["", "## Зафиксированное состояние", render_state(state, levers_config, total_cost),
-                  "", "## История выполненных ходов", render_history(history)])
-    return "\n".join(lines)
+from .rules import contribution_limit, is_owner, project_funding
 
 
 def format_money(amount) -> str:
@@ -37,74 +24,6 @@ def format_money(amount) -> str:
             return f"{val:,.2f} руб.".replace(",", " ").replace(".", ",", 1)
         return f"{int(val):,} руб.".replace(",", " ")
     return "0 руб."
-
-
-def exact_money(rubles: float) -> str:
-    if abs(rubles) >= 1_000_000:
-        millions = f"{rubles / 1_000_000:.8f}".rstrip("0").rstrip(".")
-        return f"{millions.replace('.', ',')} млн ₽"
-    return f"{format_money(rubles).removesuffix(' руб.')} ₽"
-
-
-def render_turn_decision(applied: list[dict], before: dict) -> str:
-    """Формирует публичную реплику из действий, допущенных в протокол."""
-    demands = {demand["id"]: demand for demand in before["demands"]}
-    parts = []
-
-    def condition(action):
-        title, value, lever = action["title"], action["value"], action["lever_id"]
-        if type(value) is bool:
-            phrases = {
-                "water_supply": ("организовать подвоз питьевой воды", "исключить подвоз питьевой воды"),
-                "tariffs_freeze": ("заморозить тарифы на воду", "снять заморозку тарифов"),
-                "open_sensors": ("открыть данные датчиков", "закрыть данные датчиков"),
-                "tax_relief": ("предоставить льготы предприятию", "отказаться от льгот предприятию"),
-                "protest_moratorium": ("ввести мораторий на протесты и иски", "сохранить право на протесты и иски"),
-            }.get(lever)
-            if phrases:
-                return phrases[0] if value else phrases[1]
-            return f"{'включить' if value else 'выключить'} условие «{title}»"
-        if lever == "timeline":
-            return f"закрепить срок реконструкции в {value} мес"
-        if lever == "plant_mode":
-            return f"закрепить работу предприятия на {value} мощности"
-        if lever == "guilt":
-            responsibility = {"shared": "обоюдную ответственность", "holding": "ответственность холдинга",
-                              "city": "ответственность города"}
-            return f"закрепить {responsibility[value]} за аварию"
-        unit = " мес" if action["lever_id"] == "timeline" else ""
-        return f"установить для условия «{title}» значение {value}{unit}"
-
-    for action in applied:
-        kind = action["kind"]
-        if kind == "PLEDGE":
-            amount = action["contribution"]
-            if amount != (before["players"][action["player"]]["contribution"] or 0):
-                parts.append(f"Фиксируем свой взнос в проект в размере {exact_money(amount)}." if amount
-                             else "Отзываем свой взнос в проект.")
-        elif kind == "LEVER":
-            if action["value"] != before["levers"][action["lever_id"]]:
-                parts.append(f"Готовы {condition(action)}.")
-        elif kind == "DEMAND":
-            request = (f"внести {exact_money(action['value'])}"
-                       if action["demand_type"] == "pledge" else condition(action))
-            corroborated = next((other for other in before["demands"]
-                                 if other["from"] != action["from"] and not other.get("withdrawn")
-                                 and (other["target"], other["demand_type"], other["lever_id"], other["value"])
-                                 == (action["target"], action["demand_type"], action["lever_id"], action["value"])), None)
-            if corroborated:
-                parts.append(f"Поддерживаем просьбу стороны «{corroborated['from']}» "
-                             f"к стороне «{action['target']}» {request}.")
-            else:
-                parts.append(f"Просим сторону «{action['target']}» {request}.")
-        elif kind == "DEMAND_RESPONSE":
-            demand = demands[action["demand_id"]]
-            answer = {"accept": "Принимаем", "reject": "Отклоняем", "counter": "Предлагаем пересмотреть"}
-            parts.append(f"{answer[action['decision']]} требование стороны «{demand['from']}» «{demand['title']}».")
-        elif kind == "DEMAND_WITHDRAWN":
-            demand = demands[action["demand_id"]]
-            parts.append(f"Отзываем требование «{demand['title']}» к стороне «{demand['target']}».")
-    return " ".join(parts)
 
 
 def render_profile(profile, state, speaker):
@@ -173,7 +92,7 @@ def render_calculator(state: dict, total_cost: float) -> str:
         player_rows.append(f"│ {name:<33} │ {c_str:<18} │ {s:>5.1f}% │{spent_str}")
 
     total_c, deficit = project_funding(state, total_cost)
-    if deficit > (0 if questionnaire_game(state) else 1000):
+    if deficit > 0:
         deficit_status = f"⚠️ ДЕФИЦИТ: {format_money(deficit)} (НЕ ЗАКРЫТ!)"
     else:
         deficit_status = "✅ ДЕФИЦИТ: 0 руб. (100% ЗАКРЫТ!)"
@@ -203,7 +122,7 @@ def render_state(state: dict, levers_config: list[dict], total_cost: float) -> s
     """Отрисовывает публичный Стол переговоров (калькулятор бюджета + доска условий + требования) для всех игроков."""
     calc_block = render_calculator(state, total_cost)
 
-    lines = [calc_block, "\n📋 ДОСКА ДОГОВОРЕННОСТЕЙ И НЕФИНАНСОВЫХ КРУТИЛОК:"]
+    lines = [calc_block, "\n📋 ДОСКА УСЛОВИЙ ПРОТОКОЛА:"]
     current_levers = state.get("levers", {})
     for lev in levers_config:
         lid = lev["id"]
@@ -212,7 +131,7 @@ def render_state(state: dict, levers_config: list[dict], total_cost: float) -> s
         cost_note = f" (списание с бюджета стороны: {format_money(lev['cost'])})" if lev.get("cost") else ""
 
         if lev["type"] == "bool":
-            status_mark = "✅ ВКЛЮЧЕНО" if val else "❌ НЕ ВКЛЮЧЕНО"
+            status_mark = "ВКЛЮЧЕНО" if val else "НЕ ВКЛЮЧЕНО"
             lines.append(f"  • [{status_mark}] {lev['title']} (В ведении: @{owner}{cost_note})")
         else:
             unit = " мес." if lev.get("type") == "int" else ""
@@ -235,12 +154,12 @@ def render_state(state: dict, levers_config: list[dict], total_cost: float) -> s
 
 
 def render_draft_treaty(state: dict, levers_config: list[dict], total_cost: float) -> str:
-    """Формирует официальный текст Проекта Соглашения для голосования в чистом Markdown."""
+    """Формирует официальный текст проекта протокола для голосования в чистом Markdown."""
     total_c, deficit = project_funding(state, total_cost)
     total_s = sum(v["share"] for v in state["players"].values() if v.get("share") is not None)
 
     lines = [
-        "> **Официальный проект соглашения**, сформированный сторонами для поименного голосования.\n",
+        "> **Официальный проект протокола**, сформированный сторонами для поименного голосования.\n",
         "### 1. Финансовый план реконструкции очистных сооружений",
         "| Сторона | Согласованный взнос | Доля в проекте |",
         "| :--- | :--- | :--- |",
@@ -254,7 +173,7 @@ def render_draft_treaty(state: dict, levers_config: list[dict], total_cost: floa
 
     lines.append("")
     lines.append(f"* **Суммарно подтверждено:** {format_money(total_c)} из {format_money(total_cost)} ({total_s:g}%)")
-    if deficit > (0 if questionnaire_game(state) else 1000):
+    if deficit > 0:
         lines.append(f"* ⚠️ **Статус финансирования:** ДЕФИЦИТ {format_money(deficit)} (Остаточный дефицит бюджета)")
     else:
         lines.append("* ✅ **Статус финансирования:** БЮДЖЕТ ПОЛНОСТЬЮ ЗАКРЫТ (100% средств обеспечено)")
@@ -270,16 +189,13 @@ def render_draft_treaty(state: dict, levers_config: list[dict], total_cost: floa
 
         if lev["type"] == "bool":
             if val:
-                lines.append(f"* ✅ **[УТВЕРЖДЕНО] {lev['title']}**")
+                lines.append(f"* **[ВКЛЮЧЕНО] {lev['title']}**")
                 lines.append(f"  * Гарант исполнения: @{owner}.{cost_info}")
                 if desc:
                     lines.append(f"  * Содержание: {desc}.")
             else:
-                if questionnaire_game(state):
-                    lines.append(f"* **{lev['title']}** — в проект не включено.")
-                else:
-                    lines.append(f"* ❌ **[НЕ ВКЛЮЧЕНО] {lev['title']}**")
-                    lines.append(f"  * Сторона @{owner} не предоставила гарантий по данному обязательству.")
+                lines.append(f"* **[НЕ ВКЛЮЧЕНО] {lev['title']}**")
+                lines.append(f"  * Условие не включено в проект протокола (владелец: @{owner}).")
         else:
             if lev.get('type') == 'int':
                 lines.append(f"* ⏱️ **[УТВЕРЖДЕНО] {lev['title']}:** {val} мес.")
@@ -315,14 +231,15 @@ def render_voter_checklist(speaker: str, profile: dict, state: dict, levers_conf
     financial_line = (f"Доля в управлении: {my_share:g}% (минимум: {attrs.get('min_share', 0):g}%)."
                       if limit is None else f"Доступно на взнос с учётом анкеты: {format_money(limit)}.")
     deficit_info = "✅ ПОЛНОСТЬЮ ЗАКРЫТ (100% средств обеспечено)"
-    if deficit > (100_000.0 if limit is None else 0):
-        deficit_info = f"⚠️ ДЕФИЦИТ {format_money(deficit)}"
-        if limit is None:
-            deficit_info += " (Принятие с дефицитом допустимо большинством голосов, покрытие ляжет на резервные фонды)"
+    if deficit > 0:
+        deficit_info = (
+            f"⚠️ ДЕФИЦИТ {format_money(deficit)} "
+            "(принятие с дефицитом допустимо большинством голосов, но влияет на сроки и исполнение проекта)"
+        )
 
     lines = [
         f"🎯 ПЕРСОНАЛЬНЫЙ ЧЕК-ЛИСТ ДЛЯ СТОРОНЫ: @{speaker}",
-        f"1. Твои затраты: взнос {format_money(my_contrib)} + спецобязательства {format_money(my_spent_levers)} = {format_money(my_contrib + my_spent_levers)} (из бюджета {format_money(base_budget)}).",
+        f"1. Твои затраты: взнос {format_money(my_contrib)} + обязательства {format_money(my_spent_levers)} = {format_money(my_contrib + my_spent_levers)} (из бюджета {format_money(base_budget)}).",
         f"2. {financial_line}",
         f"3. Статус бюджета проекта: {deficit_info}.",
         "4. Статус ключевых нефинансовых пунктов (обрати внимание на утвержденные гарантии в Разделе 2 выше!):",
@@ -332,16 +249,13 @@ def render_voter_checklist(speaker: str, profile: dict, state: dict, levers_conf
         val = current_levers.get(lev["id"], lev.get("default"))
         l_type = lev.get("type", "bool")
         if l_type == "bool":
-            if limit is None:
-                val_str = "УТВЕРЖДЕНО ✅" if val is True else "НЕ ПРИНЯТО ❌"
-            else:
-                val_str = "включено в проект" if val else "в проект не включено"
+            val_str = "ВКЛЮЧЕНО (да)" if val is True else "НЕ ВКЛЮЧЕНО (нет)"
         elif l_type == "int":
-            val_str = f"УТВЕРЖДЕНО ({val} мес.) ✅" if val else "НЕ ПРИНЯТО ❌"
+            val_str = f"ЗАФИКСИРОВАНО ({val} мес.)" if val else "НЕ ЗАДАНО"
         elif l_type == "str":
-            val_str = f"УТВЕРЖДЕНО ({val}) ✅" if val and str(val).lower() != "none" else "НЕ ОПРЕДЕЛЕНО ❌"
+            val_str = f"ЗАФИКСИРОВАНО ({val})" if val and str(val).lower() != "none" else "НЕ ОПРЕДЕЛЕНО"
         else:
-            val_str = f"УТВЕРЖДЕНО ({val}) ✅" if val else "НЕ ПРИНЯТО ❌"
+            val_str = f"ЗАФИКСИРОВАНО ({val})" if val else "НЕ ЗАДАНО"
         lines.append(f"   - {lev['title']}: {val_str}")
 
     my_demands = [d for d in state.get("demands", []) if d.get("from") == speaker]
@@ -354,13 +268,20 @@ def render_voter_checklist(speaker: str, profile: dict, state: dict, levers_conf
             else:
                 lines.append(f"   - {d.get('title')}: {st_str}")
         if limit is None:
-            lines.append("   💡 Если второстепенные пожелания не удовлетворены, но твои главные красные линии соблюдены и бюджет закрыт — прояви конструктивную позицию и готовность к компромиссу (допустимо голосовать ЗА или ВОЗДЕРЖАЛСЯ).")
+            lines.append("   💡 Если второстепенные пожелания не удовлетворены, но твои главные красные линии соблюдены — прояви конструктивную позицию и готовность к компромиссу (допустимо голосовать ЗА или ВОЗДЕРЖАЛСЯ).")
 
     red_lines = ("сверь зафиксированные условия с анкетой и индивидуальной инструкцией"
                  if limit is not None else
                  ", ".join(attrs.get("red_lines", [])) or "Нет жестких ограничений (ориентируйся на общий баланс интересов)")
     lines.append(f"6. Твои обязательные красные линии: {red_lines}.")
     return "\n".join(lines)
+
+
+DEMAND_DECISION_LABELS = {
+    "accept": "принято",
+    "reject": "отклонено",
+    "counter": "встречное предложение",
+}
 
 
 def render_history(history: list) -> str:
@@ -379,22 +300,33 @@ def render_history(history: list) -> str:
             app = action.get("applied", [])
             details = []
             for a in app:
-                if a.get("kind") == "PLEDGE":
+                kind = a.get("kind")
+                if kind == "PLEDGE":
                     c_val = a.get("contribution")
                     s_val = a.get("share", 0)
                     details.append(f"Взнос: {format_money(c_val)} ({s_val:g}%)")
-                elif a.get("kind") == "LEVER":
+                elif kind == "LEVER":
                     val_str = "ВКЛЮЧЕНО" if a.get("value") is True else ("ВЫКЛЮЧЕНО" if a.get("value") is False else str(a.get("value")))
                     details.append(f"{a.get('title')}: {val_str}")
-                elif a.get("kind") == "DEMAND":
+                elif kind == "DEMAND":
                     d_type = a.get("demand_type")
                     t_p = a.get("target", "всем")
+                    d_id = f" {a['id']}" if a.get("id") else ""
+                    counter = f" на {a['counter_to']}" if a.get("counter_to") else ""
+                    prefix = f"Встречное требование{d_id} ({counter.strip()})" if counter else f"Требование{d_id}"
                     if d_type == "pledge":
-                        details.append(f"Требование к @{t_p}: взнос {format_money(a.get('value'))}")
+                        details.append(f"{prefix} к @{t_p}: взнос {format_money(a.get('value'))}")
                     else:
                         val_str = "ВКЛ" if a.get("value") is True else ("ВЫКЛ" if a.get("value") is False else str(a.get("value")))
-                        details.append(f"Требование к @{t_p}: {a.get('title')} ({val_str})")
-                elif a.get("kind") == "REJECTED":
+                        details.append(f"{prefix} к @{t_p}: {a.get('title')} ({val_str})")
+                elif kind == "DEMAND_RESPONSE":
+                    d_id = a.get("demand_id", "")
+                    decision = a.get("decision", "")
+                    label = DEMAND_DECISION_LABELS.get(decision, decision)
+                    details.append(f"Ответ на требование {d_id}: {label} ({decision})")
+                elif kind == "DEMAND_WITHDRAWN":
+                    details.append(f"Отозвано требование {a.get('demand_id', '')}")
+                elif kind == "REJECTED":
                     details.append(f"⚠️ {a.get('reason')}")
 
             detail_str = f" [{'; '.join(details)}]" if details else ""
@@ -434,6 +366,12 @@ def format_action_badge(actions: list) -> str:
                 v = a.get("value")
                 v_str = "вкл" if v is True else ("выкл" if v is False else str(v))
                 items.append(f"Требование к @{target}: {a.get('title')} ({v_str})")
+        elif k == "DEMAND_RESPONSE":
+            decision = a.get("decision", "")
+            label = DEMAND_DECISION_LABELS.get(decision, decision)
+            items.append(f"Ответ на {a.get('demand_id', '')}: {label}")
+        elif k == "DEMAND_WITHDRAWN":
+            items.append(f"Отозвано требование {a.get('demand_id', '')}")
     return f" 📝 *[{', '.join(items)}]*" if items else ""
 
 
@@ -474,11 +412,11 @@ def render_dialogue(history, state, voting_summary, total_cost, levers_config):
             is_lc = h.get("is_last_call", False)
 
             if is_lc and not has_announced_last_call:
-                lines.append("### 🔔 Финальный раунд согласования (Last Call)\n")
+                lines.append("### 🔔 Раунд поправок\n")
                 has_announced_last_call = True
 
             if is_lc:
-                sp_label = f"**[{t}] {sp} (Last Call):**"
+                sp_label = f"**[{t}] {sp} (Поправки):**"
             elif target:
                 sp_label = f"**[{t}] {sp} ➔ @{target}:**"
             else:
@@ -496,9 +434,9 @@ def render_dialogue(history, state, voting_summary, total_cost, levers_config):
     treaty_doc = render_draft_treaty(state, levers_config, total_cost)
 
     if phase3_items:
-        lines.append("\n---\n## 📋 Проект Соглашения сторон, вынесенный на голосование\n")
+        lines.append("\n---\n## 📋 Проект протокола сторон, вынесенный на голосование\n")
         lines.append(treaty_doc + "\n")
-        lines.append("\n---\n## 🗳️ ЭТАП 3. Поименное голосование по проекту Соглашения\n")
+        lines.append("\n---\n## 🗳️ ЭТАП 3. Поименное голосование по проекту протокола\n")
         for h in phase3_items:
             t = h["turn"]
             sp = h["speaker"]
@@ -518,38 +456,31 @@ def render_dialogue(history, state, voting_summary, total_cost, levers_config):
     quorum = voting_summary.get("quorum", 5)
     majority_threshold = voting_summary.get("majority_threshold", (quorum // 2) + 1)
     deficit = voting_summary.get("deficit", deficit)
-    budget_closed = voting_summary.get("budget_closed", deficit <= 100_000.0)
-    questionnaires = questionnaire_game(state)
-
+    budget_closed = voting_summary.get("budget_closed", deficit <= 0)
     lines.append("\n---\n## 📜 ИТОГОВЫЙ ПРОТОКОЛ ОБЩЕСТВЕННЫХ СЛУШАНИЙ ГОРОДА N\n")
     if passed:
-        verdict = "ЕДИНОГЛАСНО" if questionnaires else "БОЛЬШИНСТВОМ ГОЛОСОВ"
+        verdict = "ЕДИНОГЛАСНО" if votes_for == quorum else "БОЛЬШИНСТВОМ ГОЛОСОВ"
         lines.append(f"🎉 **СТАТУС: ПРОТОКОЛ ПРИНЯТ {verdict}!**\n")
     else:
         lines.append("❌ **СТАТУС: ПРОТОКОЛ НЕ ПРИНЯТ!**\n")
-    threshold = "Для принятия" if questionnaires else "Порог большинства"
-    votes = f"* **Итоги голосования:** За: **{votes_for}**, Против: **{votes_against}**"
-    if not questionnaires:
-        votes += f", Воздержались: **{votes_abstain}**"
+    votes = f"* **Итоги голосования:** За: **{votes_for}**, Против: **{votes_against}**, Воздержались: **{votes_abstain}**"
     lines.append(
-        f"{votes} ({threshold}: {majority_threshold} из {quorum})\n"
+        f"{votes} (Порог большинства: {majority_threshold} из {quorum})\n"
         f"* **Финансирование:** {format_money(total_money)} из {format_money(total_cost)} ({((total_money/total_cost)*100) if total_cost else 0:.1f}% от целевой суммы)\n"
     )
     if passed:
         if not budget_closed:
             lines.append(
-                f"> ⚠️ **Примечание по финансированию:** Проект принят при наличии остаточного дефицита в размере {format_money(deficit)}. "
-                f"Недостающие средства подлежат согласованию отдельным протоколом из резервных фондов или дополнительных источников.\n"
+                f"> ⚠️ **Примечание по финансированию:** Протокол принят при наличии остаточного дефицита в размере {format_money(deficit)}. "
+                f"Дефицит передаётся в модель последствий и влияет на исполнение обязательств и срок ввода очистных.\n"
             )
     else:
-        reasons = []
-        if votes_for < majority_threshold:
-            missing_votes = "нужное число голосов" if questionnaires else "большинство голосов"
-            reasons.append(f"не набрано {missing_votes} (За: {votes_for}, необходимо: {majority_threshold})")
-        if not budget_closed:
-            reasons.append(f"не закрыт дефицит бюджета проекта ({format_money(deficit)})")
-        reason_str = "; ".join(reasons) if reasons else "несогласованность ключевых условий"
-        lines.append(f"* **Причина отклонения:** {reason_str}.\n")
+        reason = (
+            f"не набрано большинство голосов (За: {votes_for}, необходимо: {majority_threshold})"
+            if votes_for < majority_threshold
+            else "несогласованность ключевых условий"
+        )
+        lines.append(f"* **Причина отклонения:** {reason}.\n")
 
     lines.append("### 1. Согласованный финансовый план:")
     lines.append("| Участник | Согласованный взнос | Доля в проекте |")

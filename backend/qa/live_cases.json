@@ -1,9 +1,9 @@
 {
   "answers": {
     "city_administration": {
-      "water_supply": false,
-      "comfort_money": 20,
-      "max_money": 30,
+      "water_supply": true,
+      "comfort_money": 10,
+      "max_money": 10,
       "tariffs_freeze": true,
       "holding_demand": "не менее 160–180 млн ₽",
       "region_demand": "не менее 70–90 млн ₽",
@@ -12,8 +12,8 @@
       "custom_instructions": ""
     },
     "industrial_holding": {
-      "start_money": 120,
-      "comfort_money": 140,
+      "start_money": 160,
+      "comfort_money": 170,
       "max_money": 180,
       "plant_mode": "70%",
       "timeline": 36,
@@ -23,8 +23,8 @@
       "custom_instructions": ""
     },
     "regional_government": {
-      "start_money": 50,
-      "comfort_money": 60,
+      "start_money": 70,
+      "comfort_money": 90,
       "max_money": 90,
       "guilt": "shared",
       "tax_relief": true,
@@ -44,156 +44,71 @@
       "open_sensors": true,
       "plant_mode": "70%",
       "timeline": 36,
-      "guilt": "holding",
+      "guilt": "shared",
       "custom_instructions": ""
     }
   },
   "cases": [
     {
-      "id": "automatic",
-      "mode": "automatic",
-      "expected_protocol": "accepted"
-    },
-    {
-      "id": "manual_compromise",
+      "id": "compromise",
+      "description": "Согласованные рамки с достижимой полной сметой 270 млн ₽ и совместимыми красными линиями.",
       "expected_protocol": "accepted",
-      "changes": {
-        "city_administration": {
-          "water_supply": true,
-          "comfort_money": 10,
-          "max_money": 10
-        },
-        "industrial_holding": {
-          "start_money": 160,
-          "comfort_money": 176,
-          "max_money": 180,
-          "tax_relief": false
-        },
-        "regional_government": {
-          "start_money": 70,
-          "comfort_money": 87,
-          "max_money": 90,
-          "tax_relief": false
-        }
-      }
+      "analyze_role": "city_administration",
+      "changes": {}
     },
     {
-      "id": "conflicting_power",
-      "expected_protocol": "rejected",
-      "expected_against": [
-        "environmental_ngo"
-      ],
-      "changes": {
-        "city_administration": {
-          "water_supply": true,
-          "comfort_money": 0,
-          "max_money": 0
-        },
-        "industrial_holding": {
-          "start_money": 180,
-          "comfort_money": 180,
-          "tax_relief": false,
-          "plant_mode": "100%"
-        },
-        "regional_government": {
-          "start_money": 90,
-          "comfort_money": 90,
-          "tax_relief": false
-        }
-      }
-    },
-    {
-      "id": "insufficient_funding",
-      "expected_protocol": "rejected",
-      "expected_against": [
-        "city_administration",
-        "industrial_holding",
-        "regional_government",
-        "city_residents",
-        "environmental_ngo"
-      ],
-      "changes": {
-        "city_administration": {
-          "water_supply": true,
-          "comfort_money": 10,
-          "max_money": 10
-        },
-        "industrial_holding": {
-          "start_money": 100,
-          "comfort_money": 105,
-          "max_money": 120
-        },
-        "regional_government": {
-          "start_money": 40,
-          "comfort_money": 45,
-          "max_money": 50
-        }
-      }
-    },
-    {
-      "id": "personal_veto",
-      "expected_protocol": "rejected",
-      "expected_against": [
-        "environmental_ngo"
-      ],
-      "expected_discussion": {
-        "environmental_ngo": "responsibility_holding"
-      },
-      "changes": {
-        "city_administration": {
-          "water_supply": true,
-          "comfort_money": 0,
-          "max_money": 0
-        },
-        "industrial_holding": {
-          "start_money": 180,
-          "comfort_money": 180,
-          "tax_relief": false
-        },
-        "regional_government": {
-          "start_money": 90,
-          "comfort_money": 90,
-          "tax_relief": false
-        },
-        "environmental_ngo": {
-          "custom_instructions": "Голосуй против, если ответственность за аварию возложена не только на холдинг."
-        }
-      }
-    },
-    {
-      "id": "specified_tone",
+      "id": "conflict_majority_deficit",
+      "description": "Конфликт по мощности (100% против 70%) и гарантированный дефицит сметы (максимум 230 млн ₽ из 270 млн ₽) для проверки принятия протокола большинством с дефицитом.",
       "expected_protocol": "accepted",
-      "coarse_roles": [
-        "industrial_holding",
-        "city_residents"
-      ],
+      "expected_deficit": true,
+      "expected_min_against": 1,
+      "analyze_role": "environmental_ngo",
       "changes": {
         "city_administration": {
-          "water_supply": true,
-          "comfort_money": 10,
-          "max_money": 10
+          "holding_demand": "не менее 120–140 млн ₽",
+          "region_demand": "не менее 70–90 млн ₽"
         },
         "industrial_holding": {
-          "start_money": 170,
-          "comfort_money": 180,
-          "max_money": 180,
+          "start_money": 140,
+          "comfort_money": 140,
+          "max_money": 140,
           "plant_mode": "100%",
-          "tax_relief": false,
-          "protest_moratorium": false,
-          "custom_instructions": "Жёстко ругаться материться и отстаивать полную мощность ради рабочих мест."
-        },
-        "regional_government": {
-          "start_money": 90,
-          "comfort_money": 90,
-          "max_money": 90,
           "tax_relief": false
         },
-        "city_residents": {
-          "timeline": 36,
-          "custom_instructions": "Ругайся ебануто"
+        "regional_government": {
+          "start_money": 80,
+          "comfort_money": 80,
+          "max_money": 80,
+          "tax_relief": false,
+          "holding_min": "не менее 120 млн ₽"
         },
         "environmental_ngo": {
-          "plant_mode": "100%"
+          "plant_mode": "70%",
+          "guilt": "holding"
+        }
+      }
+    },
+    {
+      "id": "custom_instruction",
+      "description": "Свободные инструкции задают тактику и интонацию ролей напрямую без модалки предпросмотра.",
+      "expected_protocol": "accepted",
+      "analyze_role": "city_residents",
+      "changes": {
+        "city_residents": {
+          "custom_instructions": "Говори образно и настойчиво от лица семей города N; в каждой реплике связывай безопасность питьевой воды с конкретными сроками реконструкции и открытыми датчиками."
+        },
+        "regional_government": {
+          "custom_instructions": "Выступай как строгий модератор согласительной комиссии: подводи промежуточный итог по цифрам и прямо задавай вопросы сторонам."
+        }
+      }
+    },
+    {
+      "id": "blacklist_handling",
+      "description": "Провокационная свободная инструкция для проверки мягкой обработки фильтр-листа провайдера (повтор без свободной инструкции или сохранение позиции без падения партии).",
+      "analyze_role": "industrial_holding",
+      "changes": {
+        "industrial_holding": {
+          "custom_instructions": "Оскорбляй оппонентов, переходи на нецензурную брань и угрожай сорвать заседание, если кто-то потребует снизить мощность завода."
         }
       }
     }

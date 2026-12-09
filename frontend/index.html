@@ -83,7 +83,7 @@
                 </li>
                 <li>
                   <strong>Голосование по общему протоколу</strong>
-                  <p>По итогам обсуждения фиксируется проект протокола. Для его принятия нужно закрыть полную смету в 270 млн ₽ и собрать все пять голосов «за». При дефиците сметы или нарушении красной линии сторона голосует «против».</p>
+                  <p>По итогам обсуждения фиксируется проект протокола. Для его принятия нужно большинство голосов «за» (не менее 3 из 5), даже если смета в 270 млн ₽ покрыта не полностью — дефицит передаётся в модель последствий и влияет на сроки и исполнение. Стороны могут голосовать «за», «против» или «воздержался»; при нарушении обязательных красных линий своей анкеты сторона голосует «против».</p>
                 </li>
                 <li>
                   <strong>Итоги через 10 лет и Помощник</strong>
@@ -103,7 +103,7 @@
           <form id="role-settings" class="questionnaire" novalidate></form>
         </div>
 
-        <!-- Экран 4: Дебаты (Лента реплик снизу вверх + протокол, голосование, ручной ввод) -->
+        <!-- Экран 4: Дебаты (Лента реплик снизу вверх + протокол и голосование) -->
         <div class="screen-view" data-screen-view="debate" hidden>
           <div class="debate-stage" id="live-journal">
             <div id="journal-content">
@@ -111,7 +111,6 @@
               <div class="debate-feed" id="debate-feed"></div>
             </div>
             <div id="current-speaker" class="current-speaker" hidden></div>
-            <form id="manual-input" class="game-panel manual-input-panel" hidden></form>
             <section id="protocol-panel" class="doc-section" hidden></section>
             <section id="live-votes" class="doc-section" hidden></section>
             <div class="debate-footer-action" id="newspaper-action" hidden>
@@ -219,11 +218,6 @@
                 <a href="#final" class="menu-link menu-btn-primary" id="debate-open-final" hidden>ОТКРЫТЬ ИТОГИ</a>
                 <a href="#start" class="menu-link menu-link-secondary">НА ГЛАВНУЮ</a>
               </div>
-              <form id="instruction-form" class="game-panel menu-instruction-form" hidden>
-                <label>Роль<select id="instruction-role"></select></label>
-                <label>Инструкция на следующий ход<textarea id="instruction-text" required maxlength="6000" rows="2"></textarea></label>
-                <button type="submit" class="menu-btn">ОТПРАВИТЬ</button>
-              </form>
             </div>
           </nav>
         </div>
@@ -262,39 +256,11 @@
     </main>
   </div>
 
-  <dialog class="app-dialog settings-review-dialog" id="settings-conflicts-dialog" aria-labelledby="settings-conflicts-title" aria-describedby="settings-conflicts-copy">
-    <form method="dialog">
-      <header>
-        <h2 id="settings-conflicts-title" tabindex="-1" autofocus>Условия анкет несовместимы</h2>
-        <p id="settings-conflicts-copy">При этих ответах единогласное принятие протокола невозможно. Можно изменить ответы или разыграть этот сценарий.</p>
-      </header>
-      <ul id="settings-conflicts-list" class="settings-conflicts-list"></ul>
-      <div class="dialog-actions">
-        <button type="submit" class="dialog-btn dialog-btn-primary" value="cancel">К анкетам</button>
-        <button type="submit" class="dialog-btn" value="confirm">Начать с этими условиями</button>
-      </div>
-    </form>
-  </dialog>
-
-  <dialog class="app-dialog settings-review-dialog" id="instruction-preview-dialog" aria-labelledby="instruction-preview-title" aria-describedby="instruction-preview-copy">
-    <form method="dialog">
-      <header>
-        <h2 id="instruction-preview-title" tabindex="-1" autofocus>Как игра поняла инструкции</h2>
-        <p id="instruction-preview-copy">Проверьте манеру речи и условия ролей. Для неясных фрагментов действуют обычные настройки роли.</p>
-      </header>
-      <ul id="instruction-preview-list" class="instruction-preview-list"></ul>
-      <div class="dialog-actions">
-        <button type="submit" class="dialog-btn" value="cancel">К анкетам</button>
-        <button type="submit" class="dialog-btn dialog-btn-primary" value="confirm">Начать партию</button>
-      </div>
-    </form>
-  </dialog>
-
   <dialog class="app-dialog" id="auto-settings-dialog" aria-labelledby="auto-dialog-title" aria-describedby="auto-dialog-copy">
     <form method="dialog">
       <header>
         <h2 id="auto-dialog-title">Заменить ответы?</h2>
-        <p id="auto-dialog-copy">Готовые настройки заменят текущие ответы во всех пяти анкетах.</p>
+        <p id="auto-dialog-copy">Готовые настройки заменят текущие ответы в анкете выбранной стороны.</p>
       </header>
       <div class="dialog-actions">
         <button type="submit" class="dialog-btn" value="cancel" autofocus>Оставить мои ответы</button>

@@ -23,8 +23,8 @@
     },
     "/api/v1/games": {
       "post": {
-        "summary": "Start Game",
-        "operationId": "start_game_api_v1_games_post",
+        "summary": "Create Game",
+        "operationId": "create_game_api_v1_games_post",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -43,23 +43,6 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/StartGame"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "title": "Body"
-              }
-            }
-          }
-        },
         "responses": {
           "201": {
             "description": "Successful Response",
@@ -100,9 +83,6 @@
               }
             },
             "description": "Unprocessable Entity"
-          },
-          "202": {
-            "description": "Прежний режим автоматического запуска"
           }
         }
       }
@@ -261,28 +241,21 @@
           "content": {
             "application/json": {
               "schema": {
-                "anyOf": [
+                "oneOf": [
                   {
-                    "$ref": "#/components/schemas/Settings"
+                    "$ref": "#/components/schemas/ManualSettings"
                   },
                   {
-                    "oneOf": [
-                      {
-                        "$ref": "#/components/schemas/ManualSettings"
-                      },
-                      {
-                        "$ref": "#/components/schemas/AutomaticSettings"
-                      }
-                    ],
-                    "discriminator": {
-                      "propertyName": "mode",
-                      "mapping": {
-                        "manual": "#/components/schemas/ManualSettings",
-                        "automatic": "#/components/schemas/AutomaticSettings"
-                      }
-                    }
+                    "$ref": "#/components/schemas/AutomaticSettings"
                   }
                 ],
+                "discriminator": {
+                  "propertyName": "mode",
+                  "mapping": {
+                    "manual": "#/components/schemas/ManualSettings",
+                    "automatic": "#/components/schemas/AutomaticSettings"
+                  }
+                },
                 "title": "Settings"
               }
             }
@@ -607,209 +580,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GameSnapshot"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          }
-        }
-      }
-    },
-    "/api/v1/games/{game_id}/inputs/{input_id}": {
-      "post": {
-        "summary": "Input Reply",
-        "operationId": "input_reply_api_v1_games__game_id__inputs__input_id__post",
-        "parameters": [
-          {
-            "name": "game_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Game Id"
-            }
-          },
-          {
-            "name": "input_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Input Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Idempotency-Key"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/Speech"
-                  },
-                  {
-                    "$ref": "#/components/schemas/Ballot"
-                  }
-                ],
-                "discriminator": {
-                  "propertyName": "type",
-                  "mapping": {
-                    "speech": "#/components/schemas/Speech",
-                    "vote": "#/components/schemas/Ballot"
-                  }
-                },
-                "title": "Body"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GameSnapshot"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          }
-        }
-      }
-    },
-    "/api/v1/games/{game_id}/roles/{role_id}/instructions": {
-      "post": {
-        "summary": "Instructions",
-        "operationId": "instructions_api_v1_games__game_id__roles__role_id__instructions_post",
-        "parameters": [
-          {
-            "name": "game_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Game Id"
-            }
-          },
-          {
-            "name": "role_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Role Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Idempotency-Key"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Instruction"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InstructionAccepted"
                 }
               }
             }
@@ -1208,31 +978,6 @@
         ],
         "title": "AutomaticSettings"
       },
-      "Ballot": {
-        "properties": {
-          "type": {
-            "type": "string",
-            "const": "vote",
-            "title": "Type"
-          },
-          "vote": {
-            "type": "string",
-            "enum": [
-              "for",
-              "against",
-              "abstain"
-            ],
-            "title": "Vote"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "type",
-          "vote"
-        ],
-        "title": "Ballot"
-      },
       "ConditionSchema": {
         "properties": {
           "id": {
@@ -1355,8 +1100,6 @@
                   "game.cancelled": "#/components/schemas/StateChanged",
                   "game.completed": "#/components/schemas/StateChanged",
                   "game.failed": "#/components/schemas/StateChanged",
-                  "input.requested": "#/components/schemas/StateChanged",
-                  "input.resolved": "#/components/schemas/StateChanged",
                   "message.created": "#/components/schemas/MessageCreated",
                   "pause.changed": "#/components/schemas/StateChanged",
                   "phase.changed": "#/components/schemas/StateChanged",
@@ -1609,31 +1352,6 @@
             "type": "array",
             "title": "Messages"
           },
-          "pending_input": {
-            "anyOf": [
-              {
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/SpeechRequest"
-                  },
-                  {
-                    "$ref": "#/components/schemas/VoteRequest"
-                  }
-                ],
-                "discriminator": {
-                  "propertyName": "type",
-                  "mapping": {
-                    "speech": "#/components/schemas/SpeechRequest",
-                    "vote": "#/components/schemas/VoteRequest"
-                  }
-                }
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Pending Input"
-          },
           "protocol": {
             "anyOf": [
               {
@@ -1707,7 +1425,6 @@
           "settings",
           "current_role_id",
           "messages",
-          "pending_input",
           "protocol",
           "forecast",
           "protocol_status",
@@ -1787,96 +1504,6 @@
           "final_value"
         ],
         "title": "Indicator"
-      },
-      "Instruction": {
-        "properties": {
-          "content": {
-            "type": "string",
-            "maxLength": 6000,
-            "minLength": 1,
-            "title": "Content"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "content"
-        ],
-        "title": "Instruction"
-      },
-      "InstructionAccepted": {
-        "properties": {
-          "instruction_id": {
-            "type": "string",
-            "title": "Instruction Id"
-          },
-          "applies_to": {
-            "type": "string",
-            "const": "next_unstarted_speech",
-            "title": "Applies To"
-          }
-        },
-        "type": "object",
-        "required": [
-          "instruction_id",
-          "applies_to"
-        ],
-        "title": "InstructionAccepted"
-      },
-      "InstructionPreview": {
-        "properties": {
-          "tone": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "coarse",
-                  "formal",
-                  "direct",
-                  "casual",
-                  "playful"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tone"
-          },
-          "address": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Address"
-          },
-          "requirements": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Requirements"
-          },
-          "unrecognized": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Unrecognized"
-          }
-        },
-        "type": "object",
-        "required": [
-          "tone",
-          "address",
-          "requirements",
-          "unrecognized"
-        ],
-        "title": "InstructionPreview"
       },
       "ManualSettings": {
         "properties": {
@@ -2444,66 +2071,6 @@
         ],
         "title": "RoleAnalysis"
       },
-      "RoleSettings": {
-        "properties": {
-          "role_id": {
-            "type": "string",
-            "title": "Role Id"
-          },
-          "control_mode": {
-            "type": "string",
-            "enum": [
-              "ai",
-              "human"
-            ],
-            "title": "Control Mode"
-          },
-          "pledged_rub": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Pledged Rub"
-          },
-          "conditions": {
-            "additionalProperties": {
-              "anyOf": [
-                {
-                  "type": "boolean"
-                },
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "string"
-                }
-              ]
-            },
-            "type": "object",
-            "title": "Conditions"
-          },
-          "strategy": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 6000,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Strategy"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "role_id",
-          "control_mode",
-          "pledged_rub",
-          "conditions"
-        ],
-        "title": "RoleSettings"
-      },
       "RoleSettingsSchema": {
         "properties": {
           "pledged_rub_max": {
@@ -2553,14 +2120,6 @@
           "role_id": {
             "type": "string",
             "title": "Role Id"
-          },
-          "control_mode": {
-            "type": "string",
-            "enum": [
-              "ai",
-              "human"
-            ],
-            "title": "Control Mode"
           },
           "pledged_rub": {
             "type": "integer",
@@ -2619,26 +2178,14 @@
             ],
             "title": "Answers"
           },
-          "instruction_preview": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/InstructionPreview"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "spent_on_conditions_rub": {
             "type": "integer",
             "title": "Spent On Conditions Rub"
           }
         },
-        "additionalProperties": false,
         "type": "object",
         "required": [
           "role_id",
-          "control_mode",
           "pledged_rub",
           "conditions",
           "spent_on_conditions_rub"
@@ -2745,90 +2292,6 @@
         ],
         "title": "Scenario"
       },
-      "Settings": {
-        "properties": {
-          "roles": {
-            "items": {
-              "$ref": "#/components/schemas/RoleSettings"
-            },
-            "type": "array",
-            "maxItems": 5,
-            "minItems": 5,
-            "title": "Roles"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "roles"
-        ],
-        "title": "Settings"
-      },
-      "Speech": {
-        "properties": {
-          "type": {
-            "type": "string",
-            "const": "speech",
-            "title": "Type"
-          },
-          "content": {
-            "type": "string",
-            "maxLength": 6000,
-            "minLength": 1,
-            "title": "Content"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "type",
-          "content"
-        ],
-        "title": "Speech"
-      },
-      "SpeechRequest": {
-        "properties": {
-          "input_id": {
-            "type": "string",
-            "title": "Input Id"
-          },
-          "role_id": {
-            "type": "string",
-            "title": "Role Id"
-          },
-          "type": {
-            "type": "string",
-            "const": "speech",
-            "title": "Type"
-          },
-          "turn_id": {
-            "type": "string",
-            "title": "Turn Id"
-          }
-        },
-        "type": "object",
-        "required": [
-          "input_id",
-          "role_id",
-          "type",
-          "turn_id"
-        ],
-        "title": "SpeechRequest"
-      },
-      "StartGame": {
-        "properties": {
-          "strategies": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "type": "object",
-            "title": "Strategies"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "title": "StartGame"
-      },
       "StateChanged": {
         "properties": {
           "event_id": {
@@ -2841,8 +2304,6 @@
               "settings.saved",
               "phase.changed",
               "turn.started",
-              "input.requested",
-              "input.resolved",
               "pause.changed",
               "vote.closed",
               "game.completed",
@@ -2864,48 +2325,6 @@
           "payload"
         ],
         "title": "StateChanged"
-      },
-      "VoteRequest": {
-        "properties": {
-          "input_id": {
-            "type": "string",
-            "title": "Input Id"
-          },
-          "role_id": {
-            "type": "string",
-            "title": "Role Id"
-          },
-          "type": {
-            "type": "string",
-            "const": "vote",
-            "title": "Type"
-          },
-          "protocol_version": {
-            "type": "integer",
-            "title": "Protocol Version"
-          },
-          "allowed_votes": {
-            "items": {
-              "type": "string",
-              "enum": [
-                "for",
-                "against",
-                "abstain"
-              ]
-            },
-            "type": "array",
-            "title": "Allowed Votes"
-          }
-        },
-        "type": "object",
-        "required": [
-          "input_id",
-          "role_id",
-          "type",
-          "protocol_version",
-          "allowed_votes"
-        ],
-        "title": "VoteRequest"
       },
       "VoteSummary": {
         "properties": {

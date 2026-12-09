@@ -1,15 +1,17 @@
 """Owner-only review of one role's moves in the completed negotiation."""
 
 import asyncio
+from dataclasses import dataclass
 import json
 import logging
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import FastAPI, Request
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
+from negotiation_game.engine import CONTENT_FILTER_REASONS
 from negotiation_game.schemas import repeats_position
 
 from .game_contract import ApiError, ERROR_RESPONSES, RequestBody
@@ -82,11 +84,23 @@ class MoveDraft(Assessment):
     move_id: str
     next_reply: str = ""
 
+    def target_reply_id(self) -> str:
+        return ""
+
+    def strategy_suggestion(self, review: MoveReview, strategy: str | None) -> tuple[str | None, str | None]:
+        return None, None
+
 
 class AnalysisDraft(MoveDraft):
     reply_id: str = ""
     strategy_excerpt: str = ""
     suggested_strategy: str = ""
+
+    def target_reply_id(self) -> str:
+        return self.reply_id
+
+    def strategy_suggestion(self, review: MoveReview, strategy: str | None) -> tuple[str | None, str | None]:
+        return strategy_change(self, review, strategy)
 
 
 class RoleAnalysis(BaseModel):
@@ -106,7 +120,7 @@ def checked_review(review: MoveDraft, role_id: str, moves: dict) -> MoveReview:
     if move["role_id"] != role_id or not move["content"].strip():
         raise ValueError("Нужна реплика выбранной стороны.")
     references = [AnalysisReference(message_id=review.move_id, quote=move["content"])]
-    reply_id = review.reply_id if isinstance(review, AnalysisDraft) else ""
+    reply_id = review.target_reply_id()
     if reply_id:
         reply_position, reply = moves[reply_id]
         if reply_position <= position or reply["role_id"] == role_id or not reply["content"].strip():
@@ -196,50 +210,64 @@ def role_report(role_id: str, own_ids: list[str], selected_ids: list[str],
                         missing_message_ids=missing)
 
 
-async def analyze_move(model, retry_model, message_id: str, data: dict, moves: dict, timeout: float,
-                       request_lock: asyncio.Lock, queue_timeout: float):
-    retry_data = {"role_id": data["role_id"], "role_name": data["role_names"][data["role_id"]],
-                  "target_move": moves[message_id][1]["content"]}
-    try:
-        async with asyncio.timeout(queue_timeout):
-            await request_lock.acquire()
-    except TimeoutError:
-        logger.warning("Не дождались шлюза для разбора хода роли %s", data["role_id"])
-        return None
+INCOMPLETE_FINISH_REASONS = {"length", *CONTENT_FILTER_REASONS}
 
-    failure = "invalid_assessment"
-    partial = None
-    try:
-        deadline = asyncio.get_running_loop().time() + timeout
-        for reviewer, prompt, context in ((model, PROMPT, data), (retry_model, RETRY, retry_data)):
-            conversation = HumanMessage(content=json.dumps({**context, "target_move_id": message_id}, ensure_ascii=False))
-            try:
-                async with asyncio.timeout_at(deadline):
-                    result = await reviewer.ainvoke([SystemMessage(content=prompt), conversation])
-                raw, draft = result["raw"], result["parsed"]
-                if (draft is None or len(raw.tool_calls) != 1 or raw.invalid_tool_calls
-                        or raw.response_metadata.get("finish_reason") in {"length", "content_filter"}):
-                    raise ValueError("Ожидался один полный вызов инструмента разбора.")
-                if draft.move_id != message_id:
-                    raise ValueError("Ответ относится к другой реплике.")
-                review = checked_review(draft, data["role_id"], moves)
-                excerpt, suggestion = (strategy_change(draft, review, data["strategy"])
-                                       if isinstance(draft, AnalysisDraft) else (None, None))
-                candidate = review, excerpt, suggestion
-                if review.verdict != "improve" or review.next_reply:
-                    return candidate
-                partial = partial or candidate
-            except (KeyError, ValueError):
-                continue
-            except Exception as exc:
-                failure = type(exc).__name__
-                break
-    finally:
-        request_lock.release()
-    if partial is not None:
-        return partial
-    logger.warning("Не удалось оценить ход роли %s (%s)", data["role_id"], failure)
-    return None
+
+@dataclass(frozen=True)
+class MoveAnalyzer:
+    model: Any
+    retry_model: Any
+    data: dict
+    moves: dict
+    request_lock: asyncio.Lock
+    queue_timeout: float
+    move_timeout: float
+
+    async def review(self, message_id: str):
+        retry_data = {"role_id": self.data["role_id"], "role_name": self.data["role_names"][self.data["role_id"]],
+                      "target_move": self.moves[message_id][1]["content"]}
+        try:
+            async with asyncio.timeout(self.queue_timeout):
+                await self.request_lock.acquire()
+        except TimeoutError:
+            logger.warning("Не дождались шлюза для разбора хода роли %s", self.data["role_id"])
+            return None
+
+        failure = "invalid_assessment"
+        partial = None
+        try:
+            deadline = asyncio.get_running_loop().time() + self.move_timeout
+            attempts = ((self.model, PROMPT, self.data), (self.retry_model, RETRY, retry_data))
+            for reviewer, prompt, context in attempts:
+                payload = json.dumps({**context, "target_move_id": message_id}, ensure_ascii=False)
+                conversation = HumanMessage(content=payload)
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        result = await reviewer.ainvoke([SystemMessage(content=prompt), conversation])
+                    raw, draft = result["raw"], result["parsed"]
+                    finish_reason = str(raw.response_metadata.get("finish_reason") or "").lower()
+                    if (draft is None or len(raw.tool_calls) != 1 or raw.invalid_tool_calls
+                            or finish_reason in INCOMPLETE_FINISH_REASONS):
+                        raise ValueError("Ожидался один полный вызов инструмента разбора.")
+                    if draft.move_id != message_id:
+                        raise ValueError("Ответ относится к другой реплике.")
+                    review = checked_review(draft, self.data["role_id"], self.moves)
+                    excerpt, suggestion = draft.strategy_suggestion(review, self.data["strategy"])
+                    candidate = review, excerpt, suggestion
+                    if review.verdict != "improve" or review.next_reply:
+                        return candidate
+                    partial = partial or candidate
+                except (KeyError, ValueError):
+                    continue
+                except Exception as exc:
+                    failure = type(exc).__name__
+                    break
+        finally:
+            self.request_lock.release()
+        if partial is not None:
+            return partial
+        logger.warning("Не удалось оценить ход роли %s (%s)", self.data["role_id"], failure)
+        return None
 
 
 def register_analysis_routes(app: FastAPI, games: InteractiveGames) -> None:
@@ -281,22 +309,26 @@ def register_analysis_routes(app: FastAPI, games: InteractiveGames) -> None:
         data = {"role_id": role_id, "role_names": role_names, "strategy": role.get("strategy"),
                 "budget_rub": state["scenario"]["role_settings_schema"][role_id]["pledged_rub_max"],
                 "messages": messages}
+        queue_timeout = float(games.options["request_timeout_seconds"])
+        analyzer = None
         try:
             provider = games.factory(role_id, 0.1)
-            model = provider.with_structured_output(AnalysisDraft, method="function_calling", include_raw=True)
-            retry_model = provider.with_structured_output(MoveDraft, method="function_calling", include_raw=True)
+            analyzer = MoveAnalyzer(
+                model=provider.with_structured_output(AnalysisDraft, method="function_calling", include_raw=True),
+                retry_model=provider.with_structured_output(MoveDraft, method="function_calling", include_raw=True),
+                data=data,
+                moves=moves,
+                request_lock=games.model_request_lock,
+                queue_timeout=queue_timeout,
+                move_timeout=queue_timeout / len(selected_ids),
+            )
         except Exception as exc:
             logger.warning("Модель разбора недоступна (%s)", type(exc).__name__)
             if not body.complete_from_journal:
                 raise error(502, "ANALYSIS_FAILED", "Модель разбора недоступна. Попробуйте ещё раз.") from None
-            model = retry_model = None
-        queue_timeout = float(games.options["request_timeout_seconds"])
-        timeout = queue_timeout / len(selected_ids)
-        request_lock = games.options["model_request_lock"]
         reviews = []
         for message_id in selected_ids:
-            review = (await analyze_move(model, retry_model, message_id, data, moves, timeout, request_lock, queue_timeout)
-                      if model is not None else None)
+            review = await analyzer.review(message_id) if analyzer is not None else None
             if review is None and body.complete_from_journal:
                 review = (review_from_journal(message_id, moves), None, None)
             reviews.append(review)

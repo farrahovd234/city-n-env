@@ -306,7 +306,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn("мэрия частично организовала подвоз питьевой воды", result["herald_text"])
         self.assertNotIn("НКО частично запустила", result["herald_text"])
 
-    def test_open_river_newspaper_uses_the_computed_trust_reputation_and_jobs(self):
+    def test_open_river_newspaper_uses_computed_trust_negative_and_jobs(self):
         cases = [
             (FAIR_SPLIT, {**REFERENCE, "guilt": "city"}, "Доверие к администрации восстановлено частично."),
             ({ADMIN: 10 * MLN, HOLDING: 210 * MLN, REGION: 50 * MLN}, REFERENCE, "Рабочие места под давлением."),

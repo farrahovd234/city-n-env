@@ -8,19 +8,30 @@ import logging
 from pathlib import Path
 import zlib
 
-from negotiation_game.engine import search_enabled
+from negotiation_game.engine import search_enabled, validate_bargaining_config
 
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((Path(__file__).with_name("scenario.json")).read_text(encoding="utf-8"))
 ROLES = CONFIG["roles"]
 ROLE_IDS = {role["player_id"] for role in ROLES}
+SCENARIO_OPTION_KEYS = frozenset({"max_rounds", "bargaining_order"})
 logger = logging.getLogger(__name__)
 
 
-def game_settings() -> dict:
+def max_dialogue_messages(max_bargaining_turns: int) -> int:
+    # Phase 1 (positions) + Phase 2 (negotiation) + Phase 3 (amendments).
+    return 2 * len(ROLES) + max_bargaining_turns
+
+
+def game_settings(overrides: dict | None = None) -> dict:
     raw = CONFIG["settings"]
-    return {"max_rounds": raw["max_rounds"], "components": [
+    overrides = overrides or {}
+    raw_turns = overrides["max_rounds"] if "max_rounds" in overrides else raw["max_rounds"]
+    raw_order = (overrides["bargaining_order"]
+                 if "bargaining_order" in overrides else raw["bargaining_order"])
+    max_rounds, bargaining_order = validate_bargaining_config(raw_turns, raw_order)
+    return {"max_rounds": max_rounds, "bargaining_order": bargaining_order, "components": [
         {"id": "water_supply", "name": "Вода и заморозка тарифов", "cost": raw["water_cost"] * 1_000_000},
         {"id": "independent_monitoring", "name": "Независимый мониторинг",
          "cost": raw["monitoring_cost"] * 1_000_000},
@@ -29,8 +40,16 @@ def game_settings() -> dict:
     ]}
 
 
-def public_scenario() -> dict:
-    settings = game_settings()
+def split_game_options(options: dict | None = None) -> tuple[dict, dict]:
+    merged = options or {}
+    settings = game_settings(merged)
+    engine_options = {key: value for key, value in merged.items() if key not in SCENARIO_OPTION_KEYS}
+    return settings, engine_options
+
+
+def public_scenario(overrides: dict | None = None) -> dict:
+    settings = game_settings(overrides)
+    max_bargaining_turns = settings["max_rounds"]
     return {
         "title": "Ситуация в городе N",
         "briefing": ("После аварии на предприятии холдинга река загрязнена. Пять сторон обсуждают "
@@ -38,11 +57,12 @@ def public_scenario() -> dict:
         "roles": [{"id": row["player_id"], "name": row["player_name"], "interest": row["motivation"]}
                   for row in ROLES],
         "total_cost_rub": sum(item["cost"] for item in settings["components"]),
-        "max_bargaining_turns": len(ROLES),
+        "max_bargaining_turns": max_bargaining_turns,
+        "max_dialogue_messages": max_dialogue_messages(max_bargaining_turns),
     }
 
 
-def game_profiles(strategies, model_factory, *, human_roles=()) -> list[dict]:
+def game_profiles(strategies, model_factory) -> list[dict]:
     profiles = []
     for role in ROLES:
         role_id, name = role["player_id"], role["player_name"]
@@ -57,8 +77,7 @@ def game_profiles(strategies, model_factory, *, human_roles=()) -> list[dict]:
             "expected_own_share": role["expected_own_share"], "desired_responsible": role["desired_responsible"],
             "personal_context": context, "motivation": role["motivation"],
             "personal_history": role["personal_history"], "prompt": prompt,
-            **({"control_mode": "human"} if role_id in human_roles else {}),
-            "llm": None if role_id in human_roles else model_factory(role_id, role["temperature"]),
+            "llm": model_factory(role_id, role["temperature"]),
         })
     return profiles
 
@@ -96,15 +115,15 @@ def build_search_index(runs_dir: Path, raw: bytes) -> tuple[Path, str]:
     digest = hashlib.sha256(raw).hexdigest()[:16]
     collection_name = f"city_n_{digest}_{config['INDEX_SCHEMA_VERSION']}"
     path = runs_dir / ".rag" / digest
+    client = chromadb.PersistentClient(path=str(path), settings=Settings(anonymized_telemetry=False))
+    collection = client.get_or_create_collection(name=collection_name, embedding_function=None,
+                                                  configuration={"hnsw": {"space": "cosine"}})
     records = [json.loads(row) for row in raw.splitlines() if row.strip()]
-    with chromadb.PersistentClient(path=str(path), settings=Settings(anonymized_telemetry=False)) as client:
-        collection = client.get_or_create_collection(name=collection_name, embedding_function=None,
-                                                      configuration={"hnsw": {"space": "cosine"}})
-        if collection.count() != len(records):
-            for start in range(0, len(records), 50):
-                batch = records[start:start + 50]
-                metadata = [{**{f"visible_{role}": role in record["audience"] for role in config["ROLES"]},
-                             "area": record["area"], "search_enabled": search_enabled(record)} for record in batch]
-                collection.upsert(ids=[r["chunk_id"] for r in batch], documents=[r["text"] for r in batch],
-                                  embeddings=[r["embedding"] for r in batch], metadatas=metadata)
+    if collection.count() != len(records):
+        for start in range(0, len(records), 50):
+            batch = records[start:start + 50]
+            metadata = [{**{f"visible_{role}": role in record["audience"] for role in config["ROLES"]},
+                         "area": record["area"], "search_enabled": search_enabled(record)} for record in batch]
+            collection.upsert(ids=[r["chunk_id"] for r in batch], documents=[r["text"] for r in batch],
+                              embeddings=[r["embedding"] for r in batch], metadatas=metadata)
     return path, collection_name

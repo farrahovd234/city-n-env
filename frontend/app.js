@@ -12,10 +12,6 @@
     calculating_result: 'Расчёт последствий',
   };
   const voteLabels = { for: 'За', against: 'Против', abstain: 'Воздержался' };
-  const toneLabels = {
-    coarse: 'Грубо, с матом', formal: 'Официально', direct: 'Прямо и жёстко',
-    casual: 'Неформально', playful: 'Кокетливо',
-  };
   const fundingLabels = {
     start_money: 'Первое предложение по взносу',
     comfort_money: 'Желаемый взнос',
@@ -160,12 +156,6 @@
     };
   }
 
-  function journalFindingIds(report) {
-    return (report?.findings || [])
-      .filter((finding) => finding.observation.startsWith('Наблюдение по журналу.'))
-      .map((finding) => finding.references[0].message_id);
-  }
-
   function element(tag, text, className) {
     const node = document.createElement(tag);
     if (text != null) node.textContent = text;
@@ -178,48 +168,6 @@
     return bounds
       ? Number.isInteger(value) && value >= bounds.minimum && value <= bounds.maximum
       : question.options.some((option) => Object.is(option.value, value));
-  }
-
-  function questionnaireConflicts(answers, scenario) {
-    const city = answers.city_administration;
-    const holding = answers.industrial_holding;
-    const region = answers.regional_government;
-    const residents = answers.city_residents;
-    const ngo = answers.environmental_ngo;
-    const conflicts = [];
-    const amount = (millions) => `${formatNumber.format(millions)}\u00a0млн\u00a0₽`;
-    let cityCap = city.max_money;
-    if (city.water_supply || residents.water_supply) {
-      const cityBudget = scenario.role_settings_schema.city_administration;
-      const waterCost = cityBudget.conditions.find(({ id }) => id === 'water_supply').cost_rub;
-      cityCap = Math.min(cityCap, (cityBudget.pledged_rub_max - waterCost) / 1_000_000);
-    }
-    const funding = cityCap + holding.max_money + region.max_money;
-    const projectCost = scenario.total_cost_rub / 1_000_000;
-    if (funding < projectCost) {
-      const water = cityCap < city.max_money ? ' с учётом обязательного подвоза воды' : '';
-      conflicts.push(`Город, холдинг и область вместе могут внести до ${amount(funding)}${water}. До сметы ${amount(projectCost)} не хватает ${amount(projectCost - funding)}.`);
-    }
-
-    const contributionDemands = [
-      [region.holding_min, holding.max_money, 'Область', 'холдинга'],
-      [city.holding_demand, holding.max_money, 'Мэрия', 'холдинга'],
-      [city.region_demand, region.max_money, 'Мэрия', 'области'],
-    ];
-    for (const [demand, cap, requester, target] of contributionDemands) {
-      // В ответе с диапазоном требование задаёт его нижняя граница.
-      const minimum = Number(demand.match(/\d+/)?.[0]);
-      if (minimum > cap) {
-        conflicts.push(`${requester} требует от ${target} не менее ${amount(minimum)} при потолке ${amount(cap)}.`);
-      }
-    }
-    if (holding.plant_mode === '100%' && ngo.plant_mode === '70%') {
-      conflicts.push('Холдинг требует сохранить 100% мощности завода, а экологическая организация требует снизить её до 70%.');
-    }
-    if (holding.protest_moratorium && !residents.protest_moratorium) {
-      conflicts.push('Холдинг требует моратория на протесты и иски, а жители его исключают.');
-    }
-    return conflicts;
   }
 
   function requestKey() {
@@ -257,7 +205,6 @@
       this.pollTimer = null;
       this.pollRefresh = false;
       this.busy = false;
-      this.inputId = null;
       this.speechReveal = null;
 
       window.addEventListener('hashchange', () => this.route());
@@ -268,12 +215,18 @@
       $('exit-btn').onclick = () => window.close();
       $('role-settings').onsubmit = (event) => {
         event.preventDefault();
-        this.start();
+        const button = $('submit-settings-btn');
+        void this.act(async () => {
+          button.setAttribute('aria-busy', 'true');
+          button.textContent = 'СОХРАНЯЕМ…';
+          try {
+            await this.start();
+          } finally {
+            button.textContent = 'ГОТОВО';
+            button.removeAttribute('aria-busy');
+          }
+        });
       };
-      const conflictsDialog = $('settings-conflicts-dialog');
-      conflictsDialog.addEventListener('close', () => {
-        if (conflictsDialog.returnValue === 'confirm' && this.currentScreen === 'settings') this.start(true);
-      });
       const autoDialog = $('auto-settings-dialog');
       autoDialog.addEventListener('close', () => {
         const targetRole = this.pendingAutoRole || this.selectedRole;
@@ -295,27 +248,9 @@
         $('main-info-col').scrollTop = 0;
         $('questionnaire-title').focus();
       };
-      $('manual-input').onsubmit = (event) => {
-        event.preventDefault();
-        const pending = this.game?.pending_input;
-        if (!pending || pending.input_id !== this.inputId) return;
-        const data = new FormData(event.currentTarget);
-        const value = pending.type === 'speech'
-          ? { type: 'speech', content: data.get('content') }
-          : { type: 'vote', vote: data.get('vote') };
-        void this.act(() => this.command(`/inputs/${pending.input_id}`, value));
-      };
       $('pause-btn').onclick = () => this.act(() => this.command(this.game.pause_state === 'none' ? '/pause' : '/continue'));
       $('stop-btn').onclick = () => this.act(() => this.command('/cancel'));
       $('retry-result').onclick = () => this.act(() => this.command('/retry-result'));
-      $('instruction-form').onsubmit = (event) => {
-        event.preventDefault();
-        const input = $('instruction-text');
-        void this.act(async () => {
-          await api(`/${this.game.game_id}/roles/${$('instruction-role').value}/instructions`, 'POST', { content: input.value });
-          input.value = '';
-        });
-      };
       $('analysis-form').onsubmit = (event) => {
         event.preventDefault();
         void this.requestAnalysis();
@@ -379,7 +314,10 @@
       const node = $(id);
       if (node.textContent !== message) node.textContent = message;
       node.hidden = !message;
-      if (id === 'setup-mode') $('setup-card').hidden = node.hidden;
+      if (id === 'setup-mode') {
+        const card = $('setup-card');
+        if (card) card.hidden = $('setup-mode').hidden;
+      }
     }
 
     async act(callback) {
@@ -404,9 +342,9 @@
       $('role-settings').inert = locked;
     }
 
-    handleError(error, gameId = this.game?.game_id) {
+    handleError(error) {
       if (error.status === 404 && error.code !== 'ROLE_NOT_FOUND') {
-        this.clear(gameId);
+        this.clear();
         this.navigate(window.location.hash === '#instruction' ? 'instruction' : 'start');
         this.notice('game-error', 'Партия недоступна. Начните новую игру.');
       } else {
@@ -414,21 +352,20 @@
       }
     }
 
-    clear(gameId = this.game?.game_id) {
+    clear() {
       clearTimeout(this.pollTimer);
       this.finishSpeechReveal();
-      if (gameId) {
-        localStorage.removeItem(draftKey(gameId));
-        sessionStorage.removeItem(draftKey(gameId));
-        if (localStorage.getItem(savedGame) === gameId) localStorage.removeItem(savedGame);
+      const id = this.game?.game_id || sessionStorage.getItem(savedGame) || localStorage.getItem(savedGame);
+      if (id) localStorage.removeItem(draftKey(id));
+      if (id) {
         try {
-          sessionStorage.removeItem(analysisKey(gameId));
-          sessionStorage.removeItem(analysisRoleKey(gameId));
+          sessionStorage.removeItem(analysisKey(id));
+          sessionStorage.removeItem(analysisRoleKey(id));
         } catch { /* Analysis can run with storage disabled. */ }
       }
-      // Keep this tab on the start screen even if another tab has a game.
-      sessionStorage.setItem(savedGame, '');
-      this.game = this.draft = this.inputId = null;
+      sessionStorage.removeItem(savedGame);
+      if (localStorage.getItem(savedGame) === id) localStorage.removeItem(savedGame);
+      this.game = this.draft = null;
       this.pollRefresh = false;
       this.cursor = 0;
       this.messages.clear();
@@ -442,8 +379,6 @@
       $('analysis-summary').replaceChildren();
       $('analysis-preview-quotes').replaceChildren();
       $('analysis-result').replaceChildren();
-      $('instruction-role').replaceChildren();
-      $('instruction-text').value = '';
       $('debate-feed').replaceChildren();
       $('protocol-panel').replaceChildren();
       $('live-votes').replaceChildren();
@@ -463,13 +398,13 @@
 
     async restore() {
       if (window.location.hash === '#instruction') this.screen('instruction');
-      const gameId = sessionStorage.getItem(savedGame) ?? localStorage.getItem(savedGame);
+      const gameId = sessionStorage.getItem(savedGame) || localStorage.getItem(savedGame);
       if (gameId) {
         this.restoring = true;
         try {
           this.apply(await api(`/${gameId}`), true);
         } catch (error) {
-          this.handleError(error, gameId);
+          this.handleError(error);
         } finally {
           this.restoring = false;
         }
@@ -494,7 +429,6 @@
           sessionStorage.setItem(createKey, key);
           const snapshot = await api('', 'POST', undefined, key);
           sessionStorage.removeItem(createKey);
-          localStorage.setItem(savedGame, snapshot.game_id);
           this.apply(snapshot, true);
         });
       } else if (!this.restoring) {
@@ -531,10 +465,8 @@
         $('debate-feed').querySelectorAll('.speech-new').forEach((item) => item.classList.remove('speech-new'));
         $('journal-archive').append(journal);
       }
-      if (name !== 'settings') {
-        for (const id of ['auto-settings-dialog', 'settings-conflicts-dialog', 'instruction-preview-dialog']) {
-          if ($(id).open) $(id).close('cancel');
-        }
+      if (name !== 'settings' && $('auto-settings-dialog').open) {
+        $('auto-settings-dialog').close('cancel');
       }
 
       document.querySelector('.screen-frame').dataset.currentScreen = name;
@@ -594,10 +526,9 @@
       if (!recover && snapshot.last_event_id < this.game.last_event_id) return;
       const previous = this.game;
       this.game = snapshot;
-      if (recover) {
-        sessionStorage.setItem(savedGame, snapshot.game_id);
-        this.cursor = snapshot.last_event_id;
-      }
+      sessionStorage.setItem(savedGame, snapshot.game_id);
+      localStorage.setItem(savedGame, snapshot.game_id);
+      if (recover) this.cursor = snapshot.last_event_id;
       for (const message of snapshot.messages) this.append(message);
 
       if (snapshot.status === 'draft' && (!previous || !this.draft)) this.initSettings();
@@ -610,41 +541,31 @@
     initSettings() {
       const settings = this.game.settings;
       this.questionnaires = this.game.scenario.questionnaires;
-      const key = draftKey(this.game.game_id);
-      const stored = sessionStorage.getItem(key) ?? localStorage.getItem(key);
+      const stored = localStorage.getItem(draftKey(this.game.game_id));
       let savedDraft;
       try { savedDraft = JSON.parse(stored); } catch (_) { savedDraft = null; }
       this.notice('setup-mode');
-      if (this.questionnaires) {
-        const automatic = settings.setup_mode === 'automatic';
-        this.draft = savedDraft?.answers ? savedDraft : {
-          mode: automatic ? 'automatic' : 'manual',
-          usedDefaults: automatic,
-          answers: Object.fromEntries(this.roles.map(({ id }) => [
-            id, settings.roles.find((role) => role.role_id === id)?.answers || {},
-          ])),
-        };
-      } else {
-        this.draft = Array.isArray(savedDraft)
-          ? savedDraft
-          : settings.roles.map(({ spent_on_conditions_rub, ...role }) => role);
-      }
+      const automatic = settings.setup_mode === 'automatic';
+      this.draft = savedDraft?.answers ? savedDraft : {
+        mode: automatic ? 'automatic' : 'manual',
+        usedDefaults: automatic,
+        answers: Object.fromEntries(this.roles.map(({ id }) => [
+          id, settings.roles.find((role) => role.role_id === id)?.answers || {},
+        ])),
+      };
       const selected = this.roles.find(({ id }) => this.draft.selectedRole === id);
       this.selectRole(selected?.id || this.roles[0].id);
     }
 
     saveDraft() {
-      const key = draftKey(this.game.game_id);
-      const data = JSON.stringify(this.draft);
-      sessionStorage.setItem(key, data);
-      localStorage.setItem(key, data);
+      localStorage.setItem(draftKey(this.game.game_id), JSON.stringify(this.draft));
     }
 
     requestDefaults(roleId = this.selectedRole) {
       const dialog = $('auto-settings-dialog');
       if (dialog.open || this.busy || this.game?.status !== 'draft') return;
       const roleAnswers = this.draft.answers[roleId] || {};
-      const hasRoleAnswers = Object.keys(roleAnswers).length > 0;
+      const hasRoleAnswers = Object.values(roleAnswers).some((value) => value !== undefined && value !== '');
       if (hasRoleAnswers) {
         this.pendingAutoRole = roleId;
         $('auto-dialog-copy').textContent = `Готовые настройки заменят текущие ответы в анкете «${this.roleName(roleId)}».`;
@@ -656,19 +577,15 @@
     }
 
     fillDefaults(roleId = this.selectedRole) {
+      if (this.game?.status !== 'draft' || !roleId) return;
       const defaults = this.questionnaires?.[roleId]?.defaults;
-      if (this.busy || this.game?.status !== 'draft' || !defaults) return;
+      if (!defaults) return;
       this.draft.answers[roleId] = { ...defaults };
-      const allDefault = this.roles.every(({ id }) => {
-        const answers = this.draft.answers[id];
-        const preset = Object.entries(this.questionnaires[id].defaults);
-        return Object.keys(answers).length === preset.length
-          && preset.every(([field, value]) => Object.is(answers[field], value));
-      });
-      this.draft.mode = allDefault ? 'automatic' : 'manual';
+      this.draft.mode = 'manual';
       this.draft.usedDefaults = true;
-      this.selectRole(this.selectedRole);
+      this.draft.selectedRole = this.selectedRole;
       this.saveDraft();
+      this.selectRole(this.selectedRole);
     }
 
     missingQuestion(roleId) {
@@ -679,7 +596,7 @@
 
     selectRole(roleId) {
       this.selectedRole = roleId;
-      if (this.questionnaires) this.draft.selectedRole = roleId;
+      this.draft.selectedRole = roleId;
       this.notice('settings-error');
       const form = $('role-settings');
       const role = this.roles.find(({ id }) => id === roleId);
@@ -690,8 +607,7 @@
       header.append(heading);
       if (role.interest) header.append(element('p', role.interest));
       form.replaceChildren(header);
-      if (this.questionnaires) this.renderQuestions(form, roleId);
-      else this.renderLegacySettings(form, roleId);
+      this.renderQuestions(form, roleId);
       this.renderSettingsNav();
     }
 
@@ -734,30 +650,26 @@
         if (active) button.setAttribute('aria-current', 'true');
         else button.removeAttribute('aria-current');
         button.classList.toggle('active', active);
-        if (submenu) submenu.hidden = !active || !this.questionnaires;
-        const complete = this.questionnaires && !this.missingQuestion(role.id);
+        if (submenu) submenu.hidden = !active;
+        const complete = !this.missingQuestion(role.id);
         if (complete) completed++;
         button.querySelector('.role-check').textContent = complete ? '✓' : '';
         button.lastChild.textContent = complete ? ', анкета заполнена' : '';
       }
-      if (this.questionnaires) {
-        const progress = $('settings-progress');
-        const count = `Анкеты: ${completed} / ${this.roles.length}`;
-        if (progress.textContent !== count) progress.textContent = count;
-        progress.setAttribute('aria-label', `Анкет заполнено: ${completed} из ${this.roles.length}`);
-        const meter = $('settings-meter');
-        meter.hidden = false;
-        meter.max = this.roles.length;
-        meter.value = completed;
-      } else {
-        $('settings-progress').textContent = '';
-        $('settings-meter').hidden = true;
-      }
-      const automatic = this.draft.mode === 'automatic';
-      $('setup-card').dataset.state = automatic ? 'ready' : 'idle';
-      const message = automatic
+      const progress = $('settings-progress');
+      const count = `Анкеты: ${completed} / ${this.roles.length}`;
+      if (progress.textContent !== count) progress.textContent = count;
+      progress.setAttribute('aria-label', `Анкет заполнено: ${completed} из ${this.roles.length}`);
+      const meter = $('settings-meter');
+      meter.hidden = false;
+      meter.max = this.roles.length;
+      meter.value = completed;
+      $('setup-card').dataset.state = this.draft.mode === 'automatic' ? 'ready' : 'idle';
+      const message = this.draft.mode === 'automatic'
         ? 'Настройки пяти сторон готовы. Можно запускать партию.'
-        : this.draft.usedDefaults ? 'Автонастройка применена.' : '';
+        : this.draft.usedDefaults
+          ? 'Автонастройка применена.'
+          : '';
       this.notice('setup-mode', message);
       $('next-role').hidden = this.selectedRole === this.roles.at(-1).id;
     }
@@ -897,45 +809,6 @@
       form.append(wrapper);
     }
 
-    renderLegacySettings(form, roleId) {
-      const draft = this.draft.find((role) => role.role_id === roleId);
-      const schema = this.game.scenario.role_settings_schema[roleId];
-      const mode = this.select([['ai', 'ИИ'], ['human', 'Я сам']], draft.control_mode);
-      this.settingField(form, 'Управление ролью', 'control_mode', mode, (input) => { draft.control_mode = input.value; });
-      const money = Object.assign(element('input'), {
-        type: 'number', min: 0, max: schema.pledged_rub_max, step: 1, required: true, value: draft.pledged_rub,
-      });
-      this.settingField(form, 'Взнос, ₽', 'pledged_rub', money, (input) => {
-        draft.pledged_rub = input.value === '' ? null : input.valueAsNumber;
-      });
-      for (const condition of schema.conditions) {
-        const value = draft.conditions[condition.id];
-        let field;
-        if (condition.allowed) {
-          field = this.select(condition.allowed.map((option) => [option, conditionValue(condition.id, option)]), value);
-        } else if (condition.type === 'boolean') {
-          field = Object.assign(element('input'), { type: 'checkbox', checked: value });
-        } else {
-          field = Object.assign(element('input'), {
-            type: condition.type === 'integer' ? 'number' : 'text', value, required: true,
-            ...(condition.min_value == null ? {} : { min: condition.min_value }),
-            ...(condition.max_value == null ? {} : { max: condition.max_value }),
-          });
-        }
-        this.settingField(form, condition.label, `conditions.${condition.id}`, field, (input) => {
-          draft.conditions[condition.id] = condition.type === 'boolean'
-            ? input.checked
-            : condition.type === 'integer'
-              ? (input.value === '' ? null : Number(input.value))
-              : input.value;
-        });
-      }
-      const strategy = Object.assign(element('textarea'), { value: draft.strategy || '', maxLength: 6000, rows: 3 });
-      this.settingField(form, 'Стратегия', 'strategy', strategy, (input) => {
-        draft.strategy = input.value.trim() || null;
-      });
-    }
-
     settingField(form, text, path, field, update, hint) {
       const wrapper = element('div', null, 'question');
       const label = element('label', text);
@@ -943,46 +816,19 @@
       field.dataset.path = path;
       label.htmlFor = field.id;
       wrapper.append(label);
-      const description = element('p', hint, 'question-hint');
-      if (hint) wrapper.append(description);
-      wrapper.append(field);
-
-      const chosen = field.nodeName === 'SELECT' ? element('p', '', 'chosen-option') : null;
-      if (chosen) wrapper.append(chosen);
-      const showChosen = () => {
-        if (!chosen) return;
-        const option = field.value ? field.selectedOptions[0] : null;
-        chosen.textContent = option?.textContent || '';
-        chosen.hidden = !option || option.textContent.length < 44;
-      };
-      showChosen();
-      const describedBy = [];
-      for (const [suffix, node] of [['hint', hint && description], ['answer', chosen]]) {
-        if (!node) continue;
-        node.id = `${field.id}-${suffix}`;
-        describedBy.push(node.id);
+      if (hint) {
+        const description = element('p', hint, 'question-hint');
+        description.id = `${field.id}-hint`;
+        field.setAttribute('aria-describedby', description.id);
+        wrapper.append(description);
       }
-      if (describedBy.length) field.setAttribute('aria-describedby', describedBy.join(' '));
+      wrapper.append(field);
       form.append(wrapper);
       field.oninput = () => {
         this.clearFieldError(field);
         update(field);
-        showChosen();
         this.saveDraft();
       };
-    }
-
-    label(text, field) {
-      const label = element('label', text);
-      label.append(field);
-      return label;
-    }
-
-    select(choices, value) {
-      const field = element('select');
-      for (const [id, label] of choices) field.append(new Option(label, id));
-      field.value = value;
-      return field;
     }
 
     clearFieldError(field) {
@@ -1012,122 +858,53 @@
       (field || $('questionnaire-title')).focus();
     }
 
-    start(confirmConflicts = false) {
-      if (this.busy || this.game?.status !== 'draft') return;
-      this.notice('settings-error');
-      if (this.questionnaires) {
-        for (const { id: roleId } of this.roles) {
-          const missing = this.missingQuestion(roleId);
-          if (!missing) continue;
-          const bounds = missing.number_range;
-          const message = bounds
-            ? `Введите целое число от ${bounds.minimum} до ${bounds.maximum} ${bounds.unit}.`
-            : `Ответьте на обязательные вопросы анкеты «${this.roleName(roleId)}».`;
-          this.settingsError(roleId, missing.id, message);
-          return;
-        }
-        if (!confirmConflicts && this.draft.mode === 'manual') {
-          const conflicts = questionnaireConflicts(this.draft.answers, this.game.scenario);
-          if (conflicts.length) {
-            const dialog = $('settings-conflicts-dialog');
-            $('settings-conflicts-list').replaceChildren(...conflicts.map((conflict) => element('li', conflict)));
-            dialog.returnValue = '';
-            dialog.showModal();
-            return;
-          }
-        }
-      }
-      const button = $('submit-settings-btn');
-      void this.act(async () => {
-        button.setAttribute('aria-busy', 'true');
-        button.textContent = 'СОХРАНЯЕМ…';
-        try {
-          await this.saveAndStart();
-        } finally {
-          button.textContent = 'ГОТОВО';
-          button.removeAttribute('aria-busy');
-        }
-      });
-    }
-
-    confirmInstructionPreview(snapshot) {
-      const roles = snapshot.settings.roles.filter(({ instruction_preview }) => instruction_preview);
-      if (!roles.length) return true;
-
-      const summaries = roles.map(({ role_id, instruction_preview: preview }) => {
-        const role = element('li');
-        const details = element('dl', null, 'instruction-preview-details');
-        const tone = toneLabels[preview.tone];
-        if (tone) details.append(element('dt', 'Манера речи'), element('dd', tone));
-        if (preview.address) details.append(element('dt', 'Обращение'), element('dd', `«${preview.address}»`));
-        for (const [label, entries] of [['Условия', preview.requirements], ['Не удалось разобрать', preview.unrecognized]]) {
-          if (!entries?.length) continue;
-          const items = element('ul');
-          items.append(...entries.map((entry) => element('li', entry)));
-          const values = element('dd');
-          values.append(items);
-          details.append(element('dt', label), values);
-        }
-        role.append(element('h3', this.roleName(role_id)), details);
-        return role;
-      });
-      $('instruction-preview-list').replaceChildren(...summaries);
-      const dialog = $('instruction-preview-dialog');
-      dialog.returnValue = '';
-      return new Promise((resolve) => {
-        dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
-        dialog.showModal();
-      });
-    }
-
-    async saveAndStart() {
+    async start() {
       const id = this.game.game_id;
-      const editingSettings = () => this.currentScreen === 'settings' && this.game?.game_id === id && this.game.status === 'draft';
-      const payload = !this.questionnaires
-        ? { roles: this.draft }
-        : this.draft.mode === 'automatic'
-          ? { mode: 'automatic' }
-          : { mode: 'manual', answers: this.draft.answers };
-      let savedSettings;
+      const editingSettings = () => this.currentScreen === 'settings' &&
+        this.game?.game_id === id && this.game.status === 'draft';
+      this.notice('settings-error');
+      for (const { id: roleId } of this.roles) {
+        const missing = this.missingQuestion(roleId);
+        if (!missing) continue;
+        const bounds = missing.number_range;
+        const message = bounds
+          ? `Введите целое число от ${bounds.minimum} до ${bounds.maximum} ${bounds.unit}.`
+          : `Ответьте на обязательные вопросы анкеты «${this.roleName(roleId)}».`;
+        this.settingsError(roleId, missing.id, message);
+        return;
+      }
+      const payload = this.draft.mode === 'automatic'
+        ? { mode: 'automatic' }
+        : { mode: 'manual', answers: this.draft.answers };
+      let saved;
       try {
-        savedSettings = await api(`/${id}/settings`, 'PUT', payload);
+        saved = await api(`/${id}/settings`, 'PUT', payload);
       } catch (error) {
         const issue = error.field_errors?.[0];
         const path = issue?.path || [];
         const answersIndex = path.indexOf('answers');
-        const legacyRole = path[0] === 'roles' && this.draft[path[1]]?.role_id;
-        const roleId = answersIndex === -1 ? legacyRole : path[answersIndex + 1];
+        const roleId = answersIndex === -1 ? null : path[answersIndex + 1];
         if (this.roles.some(({ id: known }) => known === roleId)) {
-          const field = path.slice(answersIndex === -1 ? 2 : answersIndex + 2).join('.');
+          const field = path.slice(answersIndex + 2).join('.');
           this.settingsError(roleId, field, issue.message);
           return;
         }
         if (error.status !== 409) throw error;
-        const saved = await api(`/${id}`);
-        if (saved.status === 'draft') throw error;
-        this.apply(saved, true);
-        return;
+        this.apply(await api(`/${id}`), true);
+        throw error;
       }
       if (!editingSettings()) return;
-      const confirmed = await this.confirmInstructionPreview(savedSettings);
-      if (!confirmed) {
-        requestAnimationFrame(() => {
-          if (editingSettings() && !this.busy) $('submit-settings-btn').focus();
-        });
-        return;
-      }
-      if (!editingSettings()) return;
+
       $('submit-settings-btn').textContent = 'ЗАПУСКАЕМ…';
       try {
-        await this.command('/start', undefined, { 'X-Settings-Revision': savedSettings.last_event_id });
+        await this.command('/start', undefined, { 'X-Settings-Revision': String(saved.last_event_id) });
       } catch (error) {
         if (!(error instanceof TypeError)) throw error;
-        const saved = await api(`/${id}`);
-        if (saved.status === 'draft') throw error;
-        this.apply(saved, true);
+        const current = await api(`/${id}`);
+        if (current.status === 'draft' || JSON.stringify(current.settings) !== JSON.stringify(saved.settings)) throw error;
+        this.apply(current, true);
       }
       localStorage.removeItem(draftKey(id));
-      sessionStorage.removeItem(draftKey(id));
     }
 
     async command(path, body, headers) {
@@ -1337,11 +1114,9 @@
       if (game.current_role_id) {
         const caption = game.pause_state !== 'none'
           ? 'Пауза'
-          : game.pending_input
-            ? 'Текущий ход'
-            : game.phase === 'voting'
-              ? 'Голосует'
-              : 'Готовит реплику';
+          : game.phase === 'voting'
+            ? 'Голосует'
+            : 'Готовит реплику';
         const status = speaker.querySelector('small');
         if (status.textContent !== caption) status.textContent = caption;
       }
@@ -1352,41 +1127,6 @@
 
       this.renderProtocol($('protocol-panel'));
       this.renderVotes($('live-votes'));
-      this.renderLegacyInput();
-    }
-
-    renderLegacyInput() {
-      const game = this.game;
-      const actions = game.available_actions;
-      const agentSetup = ['manual', 'automatic'].includes(game.settings.setup_mode);
-      const aiRoles = game.settings.roles.filter((role) => role.control_mode === 'ai');
-      $('instruction-form').hidden = agentSetup || !actions.includes('add_instruction') || !aiRoles.length;
-      const roles = $('instruction-role');
-      if (roles.options.length !== aiRoles.length) {
-        roles.replaceChildren(...aiRoles.map((role) => new Option(this.roleName(role.role_id), role.role_id)));
-      }
-
-      const form = $('manual-input');
-      const pending = agentSetup ? null : game.pending_input;
-      form.hidden = !pending;
-      if (this.inputId !== pending?.input_id) {
-        form.replaceChildren();
-        this.inputId = pending?.input_id;
-        if (pending) {
-          form.append(element('h2', this.roleName(pending.role_id)));
-          if (pending.type === 'speech') {
-            const field = Object.assign(element('textarea'), { name: 'content', required: true, maxLength: 6000, rows: 4 });
-            form.append(this.label('Ваше выступление', field));
-          } else {
-            const field = this.select(pending.allowed_votes.map((vote) => [vote, voteLabels[vote]]), '');
-            field.name = 'vote';
-            field.required = true;
-            form.append(this.label(`Ваш голос по протоколу №${pending.protocol_version}`, field));
-          }
-          form.append(element('button', 'Отправить', 'action-btn-solid'));
-        }
-      }
-      for (const field of form.elements) field.disabled = !actions.includes('submit_input');
     }
 
     renderProtocol(container, withTitle = true) {
@@ -1459,7 +1199,7 @@
       const statusLabel = status === 'accepted'
         ? 'Протокол принят'
         : status === 'rejected'
-          ? 'Соглашение не достигнуто'
+          ? 'Протокол не принят'
           : 'Итоги голосования';
       container.append(element('p', statusLabel, 'vote-status'));
       const counts = element('dl', null, 'vote-totals');
@@ -1540,15 +1280,12 @@
         $('analysis-role').replaceChildren(...this.roles.map((role) => new Option(role.name, role.id)));
         this.renderAssistantRolesNav();
         try {
-          const saved = JSON.parse(sessionStorage.getItem(analysisKey(game.game_id)) || '{}');
-          const reports = Array.isArray(saved) ? saved : saved.reports ?? [];
-          for (const [roleId, report] of reports) this.analysisResults.set(roleId, report);
-          for (const roleId of saved.failures ?? []) this.analysisFailures.add(roleId);
+          const saved = JSON.parse(sessionStorage.getItem(analysisKey(game.game_id)) || '[]');
+          for (const [roleId, report] of saved) this.analysisResults.set(roleId, report);
           const roleId = sessionStorage.getItem(analysisRoleKey(game.game_id));
           if (this.roles.some((role) => role.id === roleId)) $('analysis-role').value = roleId;
         } catch {
           this.analysisResults.clear();
-          this.analysisFailures.clear();
         }
         this.showAnalysis();
       }
@@ -1594,30 +1331,20 @@
       this.showAnalysis();
       try { sessionStorage.setItem(analysisRoleKey(this.game.game_id), roleId); }
       catch { /* Analysis can run with storage disabled. */ }
-      if (this.analysisFailures.has(roleId) || this.analysisResults.has(roleId)) {
-        void this.requestAnalysis({ resume: true });
-      }
+      if (this.analysisResults.get(roleId)?.missing_message_ids?.length) void this.requestAnalysis();
     }
 
-    saveAnalysis(gameId) {
-      const reports = [...this.analysisResults];
-      const failures = [...this.analysisFailures];
-      try { sessionStorage.setItem(analysisKey(gameId), JSON.stringify({ reports, failures })); }
-      catch { /* Keep the report in memory when browser storage is unavailable. */ }
-    }
-
-    async requestAnalysis({ resume = false } = {}) {
+    async requestAnalysis() {
       const game = this.game;
       const roleId = $('analysis-role').value;
-      if (game?.status !== 'completed' || !roleId || this.analysisRequest || (!resume && this.analysisFailures.has(roleId))
+      if (game?.status !== 'completed' || !roleId || this.analysisRequest || this.analysisFailures.has(roleId)
           || !this.analysisMessages(roleId).length) return;
       let previous = this.analysisResults.get(roleId);
-      let journalIds = resume && !previous?.missing_message_ids?.length ? journalFindingIds(previous) : [];
-      if (previous && !previous.missing_message_ids?.length && !journalIds.length) return;
-      const refreshing = journalIds.length > 0;
-      const request = { retrying: Boolean(previous), previousReport: previous, refreshing };
+      if (previous && !previous.missing_message_ids?.length) return;
+      const request = { retrying: Boolean(previous) };
       this.analysisRequest = request;
       this.showAnalysis();
+      let complete = false;
       try {
         for (const [attempt, delay] of analysisRetryDelays.entries()) {
           if (delay) {
@@ -1627,9 +1354,8 @@
           }
           if (this.analysisRequest !== request) return;
           const input = { role_id: roleId };
-          if (refreshing) input.message_ids = journalIds;
-          else if (previous?.missing_message_ids?.length) input.message_ids = previous.missing_message_ids;
-          if (!refreshing && attempt === analysisRetryDelays.length - 1) input.complete_from_journal = true;
+          if (previous?.missing_message_ids?.length) input.message_ids = previous.missing_message_ids;
+          if (attempt === analysisRetryDelays.length - 1) input.complete_from_journal = true;
           let report;
           try {
             report = await api(`/${game.game_id}/analysis`, 'POST', input);
@@ -1641,16 +1367,14 @@
           if (this.analysisRequest !== request) return;
           previous = mergeAnalysis(previous, report);
           this.analysisResults.set(roleId, previous);
-          if (refreshing) journalIds = journalFindingIds(previous);
-          if (refreshing ? !journalIds.length : !previous.missing_message_ids?.length) break;
-          this.saveAnalysis(game.game_id);
+          try { sessionStorage.setItem(analysisKey(game.game_id), JSON.stringify([...this.analysisResults])); }
+          catch { /* Keep the report in memory when browser storage is unavailable. */ }
+          complete = !previous.missing_message_ids?.length;
+          if (complete) break;
         }
       } finally {
         if (this.analysisRequest === request) {
-          const complete = previous && !previous.missing_message_ids?.length;
-          if (complete) this.analysisFailures.delete(roleId);
-          else this.analysisFailures.add(roleId);
-          this.saveAnalysis(game.game_id);
+          if (!complete) this.analysisFailures.add(roleId);
           this.analysisRequest = null;
           this.showAnalysis();
           if (complete && document.activeElement?.classList?.contains('role-analyze-btn')) {
@@ -1662,13 +1386,12 @@
 
     showAnalysis() {
       const roleId = $('analysis-role').value;
-      const pending = this.analysisRequest;
-      const report = pending ? pending.previousReport : this.analysisResults.get(roleId);
+      const report = this.analysisResults.get(roleId);
       const messages = this.analysisMessages(roleId);
+      const pending = this.analysisRequest;
       const failed = this.analysisFailures.has(roleId);
       const complete = Boolean(report && !report.missing_message_ids?.length);
-      const partial = failed && Boolean(report?.findings?.length);
-      const ready = (complete && (!pending || pending.refreshing)) || partial;
+      const ready = complete && !pending;
       const answers = this.game.settings.roles.find((role) => role.role_id === roleId)?.answers;
       const canReviewQuestionnaire = answers && Object.keys(answers).length > 0;
       const questionnaireOnly = canReviewQuestionnaire && (failed || !messages.length);
@@ -1679,7 +1402,7 @@
           : complete
             ? 'РАЗБОР ГОТОВ'
             : failed
-              ? (partial ? 'ЧАСТИЧНЫЙ РАЗБОР' : 'РАЗБОР НЕДОСТУПЕН')
+              ? 'РАЗБОР ЗАВЕРШЁН'
               : 'РАЗОБРАТЬ';
 
       $('analysis-role').disabled = Boolean(pending);
@@ -1711,7 +1434,7 @@
           ? 'Помощник читает реплики в журнале…'
           : '';
       this.notice('analysis-status', status);
-      this.notice('analysis-error', failed && !pending ? 'Помощнику не удалось подготовить полный разбор.' : '');
+      this.notice('analysis-error', failed ? 'Помощнику не удалось подготовить полный разбор.' : '');
 
       const summary = $('analysis-summary');
       if (summary.dataset.roleId !== roleId || !summary.firstChild) {
@@ -1755,13 +1478,9 @@
       const body = element('div', null, 'analysis-body');
       if (report.message_ids || structured) {
         if (report.message_ids) {
-          const journalCount = journalFindingIds(report).length;
-          const coverage = journalCount
-            ? `Модель оценила ${report.findings.length - journalCount} из ${report.message_ids.length} реплик. Остальные карточки составлены по журналу.`
-            : `Разобрано ${report.findings.length} из ${report.message_ids.length} реплик.`;
           overview.append(element(
             'p',
-            coverage,
+            `Разобрано ${report.findings.length} из ${report.message_ids.length} реплик.`,
             'analysis-coverage',
           ));
         }
