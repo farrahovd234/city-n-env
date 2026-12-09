@@ -57,7 +57,7 @@ class InteractiveGames:
         active = self.active.get(game_id)
         if active and not active[1].done():
             return active[0]
-        return GameSession(self.store, record, self.images)
+        return GameSession(self.store, record, self.images, options=self.options)
 
     def require(self, game_id, request):
         session = self.get(game_id, request)
@@ -72,8 +72,8 @@ class InteractiveGames:
         game_id = UUID(hex=digest[:32], version=4).hex
         owner_hash = sha256(owner.encode()).hexdigest()
         existing = self.store.get(game_id)
-        session = (GameSession(self.store, existing, self.images) if existing else
-                   GameSession.create(self.store, owner_hash, game_id, self.images))
+        session = (GameSession(self.store, existing, self.images, options=self.options) if existing else
+                   GameSession.create(self.store, owner_hash, game_id, self.images, options=self.options))
         location = f"{ROOT_PATH}/{game_id}"
         secure = request.url.scheme == "https" or os.getenv("CITY_N_SECURE_COOKIE") == "1"
         ttl = int(SESSION_TTL.total_seconds())
@@ -196,7 +196,7 @@ def register_session_routes(app, games):
                                   else "Партия уже запущена с другой версией анкеты."))
                     raise error(409, "SETTINGS_CHANGED", message)
             if draft:
-                session.state.update(status="running", phase="positions")
+                session.state.update(status="running", phase="positions", scenario=session.draft_scenario())
                 session.emit("phase.changed")
                 started = True
             return session.public()

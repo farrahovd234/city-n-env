@@ -19,7 +19,7 @@ from negotiation_game.engine import NegotiationEngine
 from .game_contract import (SPEECH_PHASES, default_settings, make_protocol, projection, questionnaire_levers,
                             scenario_contract, votes)
 from .questionnaires import MILLION, QUESTIONNAIRES, vote_objections
-from .scenario import game_profiles, game_settings
+from .scenario import game_profiles, split_game_options
 
 
 logger = logging.getLogger(__name__)
@@ -103,34 +103,43 @@ class SessionStore:
 
 
 class GameSession:
-    def __init__(self, store, record, images):
+    def __init__(self, store, record, images, *, options=None):
         self.store = store
         self.record = record
         self.state = record["snapshot"]
         self._last_saved: str | None = None
         self.images = images
+        self.options = options
         self.changed = asyncio.Event()
         self.in_step = False
         self.history_offset = 0
 
     @classmethod
-    def create(cls, store, owner, game_id, images):
+    def create(cls, store, owner, game_id, images, *, options=None):
         state = {"game_id": game_id, "status": "draft", "phase": None, "pause_state": "none",
                  "expires_at": (now() + SESSION_TTL).isoformat(), "last_event_id": 0,
-                 "scenario": scenario_contract(), "settings": default_settings(), "current_role_id": None,
+                 "scenario": scenario_contract(options), "settings": default_settings(), "current_role_id": None,
                  "messages": [], "protocol": None, "forecast": None,
                  "protocol_status": "pending", "vote_summary": None, "result": None, "error": None}
         session = cls(store, {"snapshot": state, "owner": owner, "events": [], "commands": {}, "settings_saved": False,
-                              "result_input": None}, images)
+                              "result_input": None}, images, options=options)
         session.save()
         return session
+
+    def draft_scenario(self):
+        current = scenario_contract(self.options)
+        scenario = {**self.state["scenario"],
+                    "max_bargaining_turns": current["max_bargaining_turns"],
+                    "max_dialogue_messages": current["max_dialogue_messages"]}
+        if "questionnaires" in scenario:
+            scenario["questionnaires"] = QUESTIONNAIRES
+        return scenario
 
     def public(self):
         state = self.state
         actions = []
         if state["status"] == "draft":
-            if "questionnaires" in state["scenario"]:
-                state = {**state, "scenario": {**state["scenario"], "questionnaires": QUESTIONNAIRES}}
+            state = {**state, "scenario": self.draft_scenario()}
             actions = ["settings", "cancel"]
             if self.record.get("settings_saved"):
                 actions.append("start")
@@ -274,13 +283,14 @@ class GameSession:
         self.save()
 
     async def play(self, factory, options, rag):
+        settings, engine_options = split_game_options(options)
         engine = NegotiationEngine()
-        for key, value in options.items():
+        for key, value in engine_options.items():
             setattr(engine, key, value)
         roles = self.state["settings"]["roles"]
         engine.players = game_profiles({role["role_id"]: role["strategy"] for role in roles if role["strategy"]},
                                        factory)
-        engine.settings = game_settings()
+        engine.settings = settings
         engine.settings["levers"] = questionnaire_levers()
         roles = [{**role, "contribution_cap_rub": role["answers"].get("max_money", 0) * MILLION} for role in roles]
         engine.initial_roles, engine.session, engine.rag_config = roles, self, rag

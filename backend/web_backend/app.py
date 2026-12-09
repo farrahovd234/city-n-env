@@ -12,7 +12,7 @@ from langchain_openai import ChatOpenAI
 
 from .analysis_api import register_analysis_routes
 from .results import illustration
-from .scenario import CONFIG, ROOT, build_rag, public_scenario
+from .scenario import CONFIG, ROOT, build_rag, game_settings, public_scenario
 from .session_api import InteractiveGames, register_session_routes
 
 
@@ -33,6 +33,7 @@ def create_app(*, runs_dir=None, model_factory=None, images=None, embedding_base
     embedding_url = os.getenv("CITY_N_EMBEDDING_BASE_URL", "") if embedding_base_url is None else embedding_base_url
     embedding_key = os.getenv("CITY_N_EMBEDDING_API_KEY", "") if embedding_api_key is None else embedding_api_key
     options = {**CONFIG["game"], **(game_options or {})}
+    game_settings(options)
     interactive = InteractiveGames(runs, factory, options, images)
 
     @asynccontextmanager
@@ -58,7 +59,7 @@ def create_app(*, runs_dir=None, model_factory=None, images=None, embedding_base
 
     @app.get("/api/v1/scenario")
     async def scenario():
-        return public_scenario()
+        return public_scenario(options)
 
     @app.get("/api/v1/illustrations/{outcome_id}.png", include_in_schema=False)
     async def get_illustration(outcome_id: str):

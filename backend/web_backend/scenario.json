@@ -4,10 +4,10 @@
     "water_cost": 50,
     "monitoring_cost": 20,
     "reconstruction_cost": 200,
-    "max_rounds": 15
+    "max_rounds": 5,
+    "bargaining_order": "round_robin"
   },
   "game": {
-    "turns": 10,
     "voting_temperature": 0.1,
     "request_attempts": 2,
     "request_timeout_seconds": 60,

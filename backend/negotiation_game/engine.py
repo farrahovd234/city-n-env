@@ -6,7 +6,7 @@ import copy
 import json
 import random
 import zlib
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError
 from langchain_core.exceptions import OutputParserException
@@ -32,7 +32,17 @@ from .report import (
 
 DEFAULT_PROJECT_COST = 270_000_000.0  # 270 млн руб. по умолчанию
 DEFAULT_VOTING_TEMPERATURE = 0.1
+BargainingOrder = Literal["round_robin", "dynamic"]
+BARGAINING_ORDERS: tuple[BargainingOrder, ...] = ("round_robin", "dynamic")
 CONTENT_FILTER_REASONS = {"blacklist", "content_filter"}
+
+
+def validate_bargaining_config(max_rounds: Any, bargaining_order: Any) -> tuple[int, BargainingOrder]:
+    if isinstance(max_rounds, bool) or not isinstance(max_rounds, int) or max_rounds < 1:
+        raise ValueError("max_rounds должно быть целым числом не меньше 1.")
+    if bargaining_order not in BARGAINING_ORDERS:
+        raise ValueError(f"Неизвестный режим очередности торга: {bargaining_order!r}")
+    return max_rounds, bargaining_order
 
 
 def _content_filter_reason(result: Any) -> str | None:
@@ -854,7 +864,55 @@ class NegotiationEngine:
             self._save_progress()
         return turn_counter
 
-    async def _run_phase2(self, players: list[dict], state: dict, history: list[dict], rules: str, turn_counter: int, max_turns: int, levers_config: list[dict], total_cost: float) -> int:
+    @staticmethod
+    def _next_dynamic_speaker(
+        players: list[dict],
+        name_to_idx: dict[str, int],
+        turns_silent: dict[str, int],
+        dialogue_pairs: list[tuple[str, str | None]],
+        pending_speaker_idx: int | None,
+        last_speaker_name: str | None,
+    ) -> int:
+        names = [p["name"] for p in players]
+
+        # 1. Защита от голодания: участник, молчавший 3+ ходов, получает приоритет
+        max_silent_turns = max(turns_silent.values(), default=0)
+        starved_player = None
+        if max_silent_turns >= 3:
+            candidates = [p_name for p_name in names
+                          if turns_silent[p_name] == max_silent_turns and p_name != last_speaker_name]
+            if candidates:
+                starved_player = candidates[0]
+
+        # 2. Ограничение повтора реплик между одной парой (максимум 2 раза подряд)
+        if pending_speaker_idx is not None and len(dialogue_pairs) >= 2:
+            last_s, last_t = dialogue_pairs[-1]
+            if last_t is not None:
+                target_pair = {last_s, last_t}
+                recent_count = 0
+                for s_name, t_name in reversed(dialogue_pairs):
+                    if t_name is not None and {s_name, t_name} == target_pair:
+                        recent_count += 1
+                    else:
+                        break
+                if recent_count >= 2:
+                    pending_speaker_idx = None
+
+        # 3. Определение следующего оратора (голодающий -> адресат с cooldown -> самый долго молчавший)
+        if starved_player is not None:
+            pending_name = players[pending_speaker_idx]["name"] if pending_speaker_idx is not None else None
+            if pending_name is None or turns_silent[starved_player] > turns_silent.get(pending_name, 0):
+                return name_to_idx[starved_player]
+            return pending_speaker_idx
+        if pending_speaker_idx is not None and players[pending_speaker_idx]["name"] != last_speaker_name:
+            return pending_speaker_idx
+        eligible = [p_name for p_name in names if p_name != last_speaker_name] or names
+        silent_longest = max(eligible, key=lambda p_name: (turns_silent[p_name], -name_to_idx[p_name]))
+        return name_to_idx[silent_longest]
+
+    async def _run_phase2(self, players: list[dict], state: dict, history: list[dict], rules: str,
+                          turn_counter: int, max_turns: int, levers_config: list[dict],
+                          total_cost: float, bargaining_order: BargainingOrder = "round_robin") -> int:
         num_players = len(players)
         name_to_idx = {p["name"]: idx for idx, p in enumerate(players)}
         names = [p["name"] for p in players]
@@ -867,57 +925,15 @@ class NegotiationEngine:
         for b_turn in range(max_turns):
             turn_counter += 1
 
-            # 1. Защита от голодания (starvation prevention):
-            # Если кто-то молчит 3 или более раундов, он получает безусловный приоритет на выступление
-            max_silent_turns = max(turns_silent.values()) if turns_silent else 0
-            starved_player = None
-            if max_silent_turns >= 3:
-                candidates = [p_name for p_name in names if turns_silent[p_name] == max_silent_turns and p_name != last_speaker_name]
-                if candidates:
-                    starved_player = candidates[0]
-
-            # 2. Ограничение повтора реплик между одной парой (максимум 2 раза подряд)
-            if pending_speaker_idx is not None and len(dialogue_pairs) >= 2:
-                last_s, last_t = dialogue_pairs[-1]
-                if last_t is not None:
-                    target_pair = {last_s, last_t}
-                    recent_count = 0
-                    for s_name, t_name in reversed(dialogue_pairs):
-                        if t_name is not None and {s_name, t_name} == target_pair:
-                            recent_count += 1
-                        else:
-                            break
-                    if recent_count >= 2:
-                        pending_speaker_idx = None
-
-            # 3. Определение следующего оратора
-            if starved_player is not None:
-                pending_name = players[pending_speaker_idx]["name"] if pending_speaker_idx is not None else None
-                if pending_name is None or turns_silent[starved_player] > turns_silent.get(pending_name, 0):
-                    current_idx = name_to_idx[starved_player]
-                    pending_speaker_idx = None
-                else:
-                    current_idx = pending_speaker_idx
-                    pending_speaker_idx = None
-            elif pending_speaker_idx is not None:
-                # Cooldown: один и тот же игрок не может говорить два раунда подряд
-                if players[pending_speaker_idx]["name"] == last_speaker_name:
-                    eligible = [p_name for p_name in names if p_name != last_speaker_name]
-                    silent_longest = max(eligible, key=lambda p_name: (turns_silent[p_name], -name_to_idx[p_name]))
-                    current_idx = name_to_idx[silent_longest]
-                else:
-                    current_idx = pending_speaker_idx
-                pending_speaker_idx = None
+            if bargaining_order == "round_robin":
+                current_idx = b_turn % num_players
             else:
-                eligible = [p_name for p_name in names if p_name != last_speaker_name]
-                if not eligible:
-                    eligible = names
-                silent_longest = max(eligible, key=lambda p_name: (turns_silent[p_name], -name_to_idx[p_name]))
-                current_idx = name_to_idx[silent_longest]
+                current_idx = self._next_dynamic_speaker(
+                    players, name_to_idx, turns_silent, dialogue_pairs, pending_speaker_idx, last_speaker_name
+                )
+            pending_speaker_idx = None
 
             current = players[current_idx]
-            if getattr(self, "session", None) is not None:
-                current = players[b_turn]
             speaker = current["name"]
             last_speaker_name = speaker
 
@@ -981,8 +997,8 @@ class NegotiationEngine:
             self._save_progress()
 
             # Проверка условий завершения торга и перехода к голосованию (Фаза 3)
-            total_c = sum(v["contribution"] for v in state["players"].values() if v.get("contribution") is not None)
-            budget_covered = total_c >= (total_cost - 100_000.0)
+            _, deficit = project_funding(state, total_cost)
+            budget_covered = deficit <= 0
             has_pending_demands = any(d.get("status") == "pending" for d in state.get("demands", []))
 
             # Переговоры не завершаются раньше, чем каждый участник высказался хотя бы дважды
@@ -1175,7 +1191,9 @@ class NegotiationEngine:
             rules = str(getattr(self, "rules_prompt", "") or "").strip()
             total_cost = float(settings_data.get("total_cost", DEFAULT_PROJECT_COST))
             levers_config = settings_data.get("levers") or _get_default_settings()["levers"]
-            max_turns = max(5, int(settings_data.get("max_rounds") or getattr(self, "turns", 15) or 15))
+            raw_turns = settings_data["max_rounds"] if "max_rounds" in settings_data else len(players)
+            raw_order = settings_data["bargaining_order"] if "bargaining_order" in settings_data else "round_robin"
+            max_turns, bargaining_order = validate_bargaining_config(raw_turns, raw_order)
             self._live_players, self._live_history = players, history
             self._live_state, self._live_cost, self._live_levers = state, total_cost, levers_config
             session = getattr(self, "session", None)
@@ -1186,8 +1204,10 @@ class NegotiationEngine:
                 turn_counter = await self._run_phase1(players, state, history, rules, 0, levers_config, total_cost)
                 if session is not None:
                     await session.begin_phase("negotiation")
-                    max_turns = len(players)
-                turn_counter = await self._run_phase2(players, state, history, rules, turn_counter, max_turns, levers_config, total_cost)
+                turn_counter = await self._run_phase2(
+                    players, state, history, rules, turn_counter, max_turns, levers_config, total_cost,
+                    bargaining_order=bargaining_order,
+                )
                 if session is not None:
                     await session.begin_phase("amendments")
                     turn_counter = await self._run_amendments(players, state, history, turn_counter,

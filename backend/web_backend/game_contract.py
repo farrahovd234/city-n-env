@@ -11,7 +11,7 @@ from negotiation_game.rules import is_owner
 
 from .questionnaires import MILLION, QUESTIONNAIRES, build_strategy, questionnaire_answers
 from .results import ROLE_BY_NAME, VOTES, illustration
-from .scenario import ROLES, public_scenario
+from .scenario import ROLES, game_settings, max_dialogue_messages, public_scenario
 
 
 class RequestBody(BaseModel):
@@ -22,7 +22,7 @@ Answer = StrictBool | StrictInt | StrictStr
 SetupMode = Literal["manual", "automatic"]
 Vote = Literal["for", "against", "abstain"]
 SPEECH_PHASES = {"positions", "negotiation", "amendments"}
-MAX_DIALOGUE_MESSAGES = len(SPEECH_PHASES) * len(ROLES)
+MAX_DIALOGUE_MESSAGES = max_dialogue_messages(game_settings()["max_rounds"])
 CONDITIONAL_COMMITMENTS = {"tax_relief", "protest_moratorium"}
 LEVERS = _get_default_settings()["levers"]
 ROLE_LEVERS = {role["player_id"]: [lever for lever in LEVERS if is_owner(lever["owner"], role["player_name"])]
@@ -260,10 +260,9 @@ def settings_schema() -> dict:
     } for role in ROLES}
 
 
-def scenario_contract() -> dict:
-    return {**public_scenario(), "version": "1", "role_order": [role["player_id"] for role in ROLES],
-            "max_bargaining_turns": len(ROLES), "role_settings_schema": settings_schema(),
-            "max_dialogue_messages": MAX_DIALOGUE_MESSAGES, "questionnaires": QUESTIONNAIRES}
+def scenario_contract(overrides: dict | None = None) -> dict:
+    return {**public_scenario(overrides), "version": "1", "role_order": [role["player_id"] for role in ROLES],
+            "role_settings_schema": settings_schema(), "questionnaires": QUESTIONNAIRES}
 
 
 def default_settings() -> dict:
