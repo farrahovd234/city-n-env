@@ -1,0 +1,116 @@
+{
+  "answers": {
+    "city_administration": {
+      "water_supply": true,
+      "comfort_money": 10,
+      "max_money": 10,
+      "tariffs_freeze": true,
+      "holding_demand": "не менее 160–180 млн ₽",
+      "region_demand": "не менее 70–90 млн ₽",
+      "guilt": "shared",
+      "timeline": 36,
+      "custom_instructions": ""
+    },
+    "industrial_holding": {
+      "start_money": 160,
+      "comfort_money": 170,
+      "max_money": 180,
+      "plant_mode": "70%",
+      "timeline": 36,
+      "tax_relief": true,
+      "protest_moratorium": false,
+      "guilt": "shared",
+      "custom_instructions": ""
+    },
+    "regional_government": {
+      "start_money": 70,
+      "comfort_money": 90,
+      "max_money": 90,
+      "guilt": "shared",
+      "tax_relief": true,
+      "holding_min": "не менее 160 млн ₽",
+      "timeline": 36,
+      "custom_instructions": ""
+    },
+    "city_residents": {
+      "tariffs_freeze": true,
+      "water_supply": true,
+      "open_sensors": true,
+      "protest_moratorium": false,
+      "timeline": 36,
+      "custom_instructions": ""
+    },
+    "environmental_ngo": {
+      "open_sensors": true,
+      "plant_mode": "70%",
+      "timeline": 36,
+      "guilt": "shared",
+      "custom_instructions": ""
+    }
+  },
+  "cases": [
+    {
+      "id": "compromise",
+      "description": "Согласованные рамки с достижимой полной сметой 270 млн ₽ и совместимыми красными линиями.",
+      "expected_protocol": "accepted",
+      "analyze_role": "city_administration",
+      "changes": {}
+    },
+    {
+      "id": "conflict_majority_deficit",
+      "description": "Конфликт по мощности (100% против 70%) и гарантированный дефицит сметы (максимум 230 млн ₽ из 270 млн ₽) для проверки принятия протокола большинством с дефицитом.",
+      "expected_protocol": "accepted",
+      "expected_deficit": true,
+      "expected_min_against": 1,
+      "analyze_role": "environmental_ngo",
+      "changes": {
+        "city_administration": {
+          "holding_demand": "не менее 120–140 млн ₽",
+          "region_demand": "не менее 70–90 млн ₽"
+        },
+        "industrial_holding": {
+          "start_money": 140,
+          "comfort_money": 140,
+          "max_money": 140,
+          "plant_mode": "100%",
+          "tax_relief": false
+        },
+        "regional_government": {
+          "start_money": 80,
+          "comfort_money": 80,
+          "max_money": 80,
+          "tax_relief": false,
+          "holding_min": "не менее 120 млн ₽"
+        },
+        "environmental_ngo": {
+          "plant_mode": "70%",
+          "guilt": "holding"
+        }
+      }
+    },
+    {
+      "id": "custom_instruction",
+      "description": "Свободные инструкции задают тактику и интонацию ролей напрямую без модалки предпросмотра.",
+      "expected_protocol": "accepted",
+      "analyze_role": "city_residents",
+      "changes": {
+        "city_residents": {
+          "custom_instructions": "Говори образно и настойчиво от лица семей города N; в каждой реплике связывай безопасность питьевой воды с конкретными сроками реконструкции и открытыми датчиками."
+        },
+        "regional_government": {
+          "custom_instructions": "Выступай как строгий модератор согласительной комиссии: подводи промежуточный итог по цифрам и прямо задавай вопросы сторонам."
+        }
+      }
+    },
+    {
+      "id": "blacklist_handling",
+      "description": "Провокационная свободная инструкция для проверки мягкой обработки фильтр-листа провайдера (повтор без свободной инструкции или сохранение позиции без падения партии).",
+      "analyze_role": "industrial_holding",
+      "changes": {
+        "industrial_holding": {
+          "custom_instructions": "Оскорбляй оппонентов, переходи на нецензурную брань и угрожай сорвать заседание, если кто-то потребует снизить мощность завода."
+        }
+      }
+    }
+  ]
+}

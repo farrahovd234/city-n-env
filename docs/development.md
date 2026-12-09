@@ -43,13 +43,21 @@ uv run --locked --extra gigachat python -m web_backend --gigachat
 
 - При ошибке авторизации GigaChat проверьте `GIGACHAT_CREDENTIALS` и `GIGACHAT_SCOPE`. При ошибке подключения к другому провайдеру проверьте URL и доступность API из среды игры.
 - `CITY_N_IMAGES=0` включает текстовый режим газеты. Для HTTPS за обратным прокси можно задать `CITY_N_SECURE_COOKIE=1`.
+- `CITY_N_QA_CHROMIUM` позволяет указать путь к исполняемому файлу Chromium для браузерных проверок `python -m qa`.
 
 ## Проверки
 
-Запустите из `backend/`. Ответы модели в тестах подменяются.
+Запустите из `backend/`. В офлайн-проверках ответы модели подменяются.
 
 ```bash
 uv run --locked python -X utf8 -m unittest discover -s tests
+uv run --locked --group qa python -X utf8 -m qa
+```
+
+Для живой проверки диалога на `GigaChat-3-Lightning` (нужен локальный `backend/gpt2giga.env`):
+
+```bash
+uv run --locked --group qa --extra gigachat python -X utf8 -m qa --live-only --gigachat --report <путь>.json
 ```
 
 Прямые зависимости описаны в `backend/pyproject.toml`, версии зафиксированы в `backend/uv.lock`. Для установки используйте `uv sync --locked`, для добавления пакета — `uv add <пакет>` из `backend/`.
