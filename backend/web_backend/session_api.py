@@ -26,10 +26,12 @@ class InteractiveGames:
         self.active = {}
         self.rag = None
         self.store = None
+        self.model_request_lock = asyncio.Lock()
 
     def initialize(self, rag):
         self.store = SessionStore(self.runs)
         self.rag = rag
+        self.model_request_lock = asyncio.Lock()
         for record in self.store.recover():
             session = GameSession(self.store, record, self.images)
             if record["result_input"]:
@@ -95,7 +97,8 @@ class InteractiveGames:
                     if retry:
                         await session.calculate_result()
                     else:
-                        await session.play(self.factory, self.options, self.rag)
+                        await session.play(self.factory, self.options, self.rag,
+                                           model_request_lock=self.model_request_lock)
             except Exception:
                 logger.exception("Интерактивная партия %s прервана", game_id)
                 session.fail()

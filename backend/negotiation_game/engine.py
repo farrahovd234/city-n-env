@@ -2,6 +2,7 @@
 
 import base64
 import asyncio
+from contextlib import nullcontext
 import copy
 import json
 import random
@@ -481,6 +482,10 @@ class NegotiationEngine:
         }
         self._debug_calls.append(call)
 
+        async with getattr(self, "model_request_lock", None) or nullcontext():
+            return await self._request_model(current, phase, turn, messages, call)
+
+    async def _request_model(self, current: dict, phase: str, turn: int, messages: list, call: dict):
         max_attempts = int(getattr(self, "request_attempts", 2))
         timeout = float(getattr(self, "request_timeout_seconds", 60))
         for attempt in range(1, max_attempts + 1):

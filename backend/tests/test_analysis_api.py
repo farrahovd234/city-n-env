@@ -5,6 +5,7 @@ from copy import deepcopy
 from functools import partial
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -47,6 +48,8 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
         self.role_id = self.draft["scenario"]["role_order"][0]
         self.speeches = []
         self.provider_payloads = []
+        self.provider_requests = []
+        self.provider_handler = None
         self.replies_by_move = {}
         self.slow_moves = set()
         self.model_reply = {
@@ -62,7 +65,31 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
     def key():
         return {"Idempotency-Key": uuid4().hex}
 
+    @staticmethod
+    def _tool_response(tool_name: str, arguments: dict, *, finish_reason: str = "tool_calls") -> httpx.Response:
+        return httpx.Response(200, json={"id": "fixture", "object": "chat.completion", "created": 0,
+            "model": "fixture", "choices": [{"index": 0, "finish_reason": finish_reason,
+                "message": {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": "fixture", "type": "function", "function": {
+                        "name": tool_name, "arguments": json.dumps(arguments, ensure_ascii=False)}}]}}]})
+
+    async def create_automatic_game(self, api=None, *, start: bool = False, wait: bool = False) -> str:
+        client = api or self.api
+        path = (await client.post("/api/v1/games", headers=self.key())).raise_for_status().headers["Location"]
+        (await client.put(path + "/settings", json={"mode": "automatic"})).raise_for_status()
+        if start:
+            (await client.post(path + "/start", headers=self.key())).raise_for_status()
+        if wait:
+            while (await client.get(path)).raise_for_status().json()["status"] == "running":
+                await PAUSE(0.01)
+        return path
+
     async def reply(self, request):
+        if self.provider_handler is not None:
+            return await self.provider_handler(request)
+        return await self.default_reply(request)
+
+    async def default_reply(self, request):
         body = json.loads(request.content)
         function = body["tools"][0]["function"]
         name = function["name"]
@@ -74,6 +101,8 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
 
         payload = json.loads(body["messages"][-1]["content"])
         self.provider_payloads.append(payload)
+        self.provider_requests.append({"tool": name, "parameters": function["parameters"],
+                                       "system": body["messages"][0]["content"], "payload": payload})
         target = payload["target_move_id"]
         if target in self.slow_moves:
             await asyncio.Event().wait()
@@ -87,11 +116,9 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
                            "verdict": "keep", "next_reply": "", "strategy_excerpt": "", "suggested_strategy": ""}
         if model_reply is None:
             return httpx.Response(503, json={"error": {"message": "fixture outage"}})
-        return httpx.Response(200, json={"id": "fixture", "object": "chat.completion", "created": 0,
-            "model": "fixture", "choices": [{"index": 0, "finish_reason": "tool_calls",
-                "message": {"role": "assistant", "content": None, "tool_calls": [
-                    {"id": "fixture", "type": "function", "function": {
-                        "name": name, "arguments": json.dumps(model_reply, ensure_ascii=False)}}]}}]})
+        if isinstance(model_reply, httpx.Response):
+            return model_reply
+        return self._tool_response(name, model_reply)
 
     async def wait_for(self, condition):
         async with asyncio.timeout(10):
@@ -152,7 +179,8 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
         moves = [message["message_id"] for message in completed["messages"] if message["role_id"] == residents]
         broken = {"move_id": moves[1], "reply_id": "", "observation": "Предложено внести 90 млн ₽.",
                   "verdict": "keep", "next_reply": "", "strategy_excerpt": "", "suggested_strategy": ""}
-        self.replies_by_move[moves[1]] = [broken, broken]
+        broken_retry = {"move_id": moves[1], "observation": "Предложено внести 90 млн ₽.", "verdict": "keep"}
+        self.replies_by_move[moves[1]] = [broken, broken_retry]
         with self.assertLogs("web_backend.analysis_api", level="WARNING"):
             response = await self.analyze(role_id=residents)
         self.assertEqual(response.status_code, 200)
@@ -170,29 +198,110 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
 
     async def test_retry_uses_verified_second_answer_for_same_move(self):
         await self.complete_game()
-        self.replies_by_move["1"] = [dict(self.model_reply, move_id="99"), self.model_reply]
+        retry = {"move_id": "1", "observation": "Город назвал свой взнос.",
+                 "verdict": "keep", "next_reply": ""}
+        self.replies_by_move["1"] = [dict(self.model_reply, move_id="99"), retry]
         answer = await self.analyze(message_ids=["1"])
         self.assertEqual(answer.status_code, 200, answer.text)
-        self.assertEqual(answer.json()["references"][0], {"message_id": "1", "quote": MOVE_TEXT})
+        self.assertEqual(answer.json()["references"], [{"message_id": "1", "quote": MOVE_TEXT}])
         self.assertEqual([payload["target_move_id"] for payload in self.provider_payloads], ["1", "1"])
+        self.assertEqual([req["tool"] for req in self.provider_requests], ["AnalysisDraft", "MoveDraft"])
 
-    async def test_final_retry_can_review_a_copied_speech_from_the_journal(self):
+    async def test_retry_uses_move_draft_schema_with_isolated_target_move_context(self):
+        await self.complete_game()
+        observation = "Город назвал свой взнос и обозначил, с чего начать обсуждение."
+
+        async def contaminated_by_context(request):
+            body = json.loads(request.content)
+            if body["tools"][0]["function"]["name"] == "PlayerTurn":
+                return await self.default_reply(request)
+            payload = json.loads(body["messages"][-1]["content"])
+            if payload.get("target_move") == MOVE_TEXT and not ({"strategy", "budget_rub", "messages"} & payload.keys()):
+                candidate = {"move_id": "1", "observation": observation, "verdict": "keep"}
+            else:
+                candidate = dict(self.model_reply, reply_id="", verdict="keep", next_reply="",
+                                 observation="Город назвал взнос в 30 млн ₽ и предложил льготу в 2%.")
+            self.replies_by_move["1"] = [candidate]
+            return await self.default_reply(request)
+
+        self.provider_handler = contaminated_by_context
+        response = await self.analyze(message_ids=["1"], complete_from_journal=True)
+        result = response.raise_for_status().json()
+        finding, = result["findings"]
+        self.assertEqual(finding["observation"], observation)
+        self.assertEqual(finding["references"], [{"message_id": "1", "quote": MOVE_TEXT}])
+        self.assertEqual(result["missing_message_ids"], [])
+        self.assertEqual([req["tool"] for req in self.provider_requests], ["AnalysisDraft", "MoveDraft"])
+        first_req, second_req = self.provider_requests
+        self.assertIn("Стратегия поясняет цели роли.", first_req["system"])
+        self.assertIn("Не переноси в эти поля цифры из стратегии, бюджета и других реплик.", first_req["system"])
+        self.assertIn("MoveDraft", second_req["system"])
+        self.assertEqual(set(second_req["parameters"]["properties"]), {"move_id", "observation", "verdict", "next_reply"})
+        self.assertEqual(second_req["payload"]["target_move"], MOVE_TEXT)
+        self.assertTrue({"strategy", "budget_rub", "messages"}.isdisjoint(second_req["payload"]))
+
+    async def test_retry_keeps_grounded_observation_if_no_safe_replacement_is_available(self):
+        await self.complete_game()
+        self.replies_by_move["1"] = [dict(self.model_reply, next_reply="Готовы вложить 30 млрд ₽."),
+                                     {"move_id": "1", "observation": "Город предложил 90 млн ₽.",
+                                      "verdict": "keep"}]
+        response = await self.analyze(message_ids=["1"], complete_from_journal=True)
+        result = response.raise_for_status().json()
+        finding, = result["findings"]
+        self.assertEqual(finding["observation"], OBSERVATION)
+        self.assertEqual(finding["verdict"], "improve")
+        self.assertEqual(finding["next_reply"], "")
+        self.assertEqual([reference["message_id"] for reference in finding["references"]], ["1", "2"])
+        self.assertEqual(result["missing_message_ids"], [])
+        self.assertEqual(len(self.provider_payloads), 2)
+
+    async def test_journal_fallback_covers_copied_question_and_statement_moves_without_numbers_or_vote_claims(self):
         copied = ("Заморозить тарифы и разделить ответственность — это основа доверия. "
                   "Наш вклад — не более 30 млн, остальное за счёт региона и холдинга.")
-        completed = await self.complete_game([copied, *([POSITION_TEXT] * 14)])
+        completed = await self.complete_game([
+            copied,
+            "Готовы ли стороны зафиксировать график мониторинга?",
+            *([POSITION_TEXT] * 13),
+        ])
         # Inject a copied speech into the stored journal to exercise analysis fallback directly.
         store = SessionStore(self.runs)
         record = store.get(completed["game_id"])
         record["snapshot"]["messages"][-1]["content"] = f"{copied} Открытые датчики 24/7 — обязательно."
         store.save(record)
+        valid_move2 = {"move_id": "2", "observation": "Холдинг задал уточняющий вопрос.", "verdict": "keep"}
         self.replies_by_move["15"] = [None]
-        response = await self.analyze(role_id="environmental_ngo", message_ids=["15"], complete_from_journal=True)
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["missing_message_ids"], [])
-        finding, = response.json()["findings"]
-        self.assertIn("дословно повторяет", finding["observation"])
-        self.assertEqual([reference["message_id"] for reference in finding["references"]], ["15", "1"])
+        self.replies_by_move["2"] = [
+            self._tool_response("AnalysisDraft", valid_move2, finish_reason="blacklist"),
+            self._tool_response("MoveDraft", valid_move2, finish_reason="blacklist"),
+        ]
+        self.replies_by_move["6"] = [None]
+
+        # 1. Copied speech branch
+        copied_resp = await self.analyze(role_id="environmental_ngo", message_ids=["15"], complete_from_journal=True)
         self.assertEqual([data["target_move_id"] for data in self.provider_payloads], ["15"])
+
+        # 2. Question branch (valid MoveDraft/AnalysisDraft payloads rejected strictly due to finish_reason="blacklist")
+        self.provider_payloads.clear()
+        question_resp = await self.analyze(role_id="industrial_holding", message_ids=["2"], complete_from_journal=True)
+        self.assertEqual([data["target_move_id"] for data in self.provider_payloads], ["2", "2"])
+
+        # 3. Plain statement branch
+        statement_resp = await self.analyze(role_id="city_administration", message_ids=["6"], complete_from_journal=True)
+
+        for resp, expected_fragment, expected_refs in (
+            (copied_resp, "дословно повторяет", ["15", "1"]),
+            (question_resp, "есть вопрос", ["2"]),
+            (statement_resp, "обозначила позицию", ["6"]),
+        ):
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertEqual(resp.json()["missing_message_ids"], [])
+            finding, = resp.json()["findings"]
+            self.assertIn("Наблюдение по журналу. Оценка модели недоступна.", finding["observation"])
+            self.assertIn(expected_fragment, finding["observation"])
+            self.assertEqual([reference["message_id"] for reference in finding["references"]], expected_refs)
+            for field in (finding["observation"], finding["next_reply"]):
+                self.assertIsNone(re.search(r"\d", field))
+                self.assertIsNone(re.search(r"\b(?:принят|отклон[её]н)\b", field, re.IGNORECASE))
 
     async def test_slow_move_does_not_consume_the_other_moves_time(self):
         await self.complete_game()
@@ -227,10 +336,11 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unavailable_or_invalid_move_is_reported_as_missing(self):
         await self.complete_game()
-        for model_reply in (None, dict(self.model_reply, reply_id="6"), dict(self.model_reply, next_reply=""),
-                            dict(self.model_reply, next_reply="Готовы вложить 30 млрд ₽.")):
-            with self.subTest(model_reply=model_reply):
-                self.replies_by_move["1"] = [model_reply, model_reply]
+        bad_vote = {"move_id": "1", "observation": "Протокол был принят.", "verdict": "keep"}
+        for attempts in ([None], [dict(self.model_reply, reply_id="6"), dict(bad_vote, move_id="99")],
+                         [bad_vote, bad_vote]):
+            with self.subTest(attempts=attempts):
+                self.replies_by_move["1"] = list(attempts)
                 with self.assertLogs("web_backend.analysis_api", level="WARNING"):
                     response = await self.analyze(message_ids=["1"])
                 self.assertEqual(response.status_code, 200, response.text)
@@ -250,3 +360,96 @@ class AnalysisAPITests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["missing_message_ids"], [])
                 self.assertIsNone(result["strategy_excerpt"])
                 self.assertIsNone(result["suggested_strategy"])
+
+    async def test_shared_gateway_lock_serializes_active_game_and_assistant_requests(self):
+        await self.complete_game()
+        game_b_path = await self.create_automatic_game()
+
+        in_flight = 0
+        max_in_flight = 0
+        first_game_turn = True
+        game_turn_entered = asyncio.Event()
+        release_game_turn = asyncio.Event()
+        analysis_entered = asyncio.Event()
+
+        async def serialized_provider(request):
+            nonlocal in_flight, max_in_flight, first_game_turn
+            body = json.loads(request.content)
+            tool_name = body["tools"][0]["function"]["name"]
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            try:
+                if tool_name == "PlayerTurn" and first_game_turn:
+                    first_game_turn = False
+                    game_turn_entered.set()
+                    await release_game_turn.wait()
+                else:
+                    if tool_name != "PlayerTurn":
+                        analysis_entered.set()
+                    await PAUSE(0.01)
+                return await self.default_reply(request)
+            finally:
+                in_flight -= 1
+
+        self.provider_handler = serialized_provider
+        with patch("negotiation_game.engine.asyncio.sleep", new=AsyncMock()):
+            (await self.api.post(game_b_path + "/start", headers=self.key())).raise_for_status()
+            await asyncio.wait_for(game_turn_entered.wait(), timeout=5)
+            analysis_task = asyncio.create_task(self.analyze())
+            await PAUSE(0.05)
+            self.assertFalse(analysis_entered.is_set(), "Помощник не должен обращаться к шлюзу во время хода партии")
+            self.assertEqual(max_in_flight, 1)
+            release_game_turn.set()
+
+            analysis_resp = await asyncio.wait_for(analysis_task, timeout=15)
+            self.assertEqual(analysis_resp.status_code, 200, analysis_resp.text)
+            self.assertEqual(analysis_resp.json()["missing_message_ids"], [])
+            while (game_b := (await self.api.get(game_b_path)).raise_for_status().json())["status"] == "running":
+                await PAUSE(0.01)
+
+        self.assertEqual(game_b["status"], "completed", game_b.get("error"))
+        self.assertTrue(analysis_entered.is_set())
+        self.assertEqual(max_in_flight, 1)
+
+    async def test_assistant_reports_missing_when_gateway_lock_queue_times_out(self):
+        with tempfile.TemporaryDirectory() as directory:
+            game_turn_entered = asyncio.Event()
+            release_game_turn = asyncio.Event()
+            hold_next_turn = False
+
+            async def handler(request):
+                body = json.loads(request.content)
+                tool_name = body["tools"][0]["function"]["name"]
+                if tool_name == "PlayerTurn" and hold_next_turn and not release_game_turn.is_set():
+                    game_turn_entered.set()
+                    await release_game_turn.wait()
+                return await self.default_reply(request)
+
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as provider, asyncio.timeout(15):
+                app = create_app(
+                    runs_dir=Path(directory),
+                    images=False,
+                    embedding_base_url="",
+                    model_factory=partial(fixture_model, provider),
+                    game_options={"request_timeout_seconds": 0.3},
+                )
+                async with (
+                    app.router.lifespan_context(app),
+                    httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://city.test") as api,
+                ):
+                    with patch("negotiation_game.engine.asyncio.sleep", new=AsyncMock()):
+                        game_a = await self.create_automatic_game(api, start=True, wait=True)
+                        hold_next_turn = True
+                        game_b = await self.create_automatic_game(api, start=True)
+                        await asyncio.wait_for(game_turn_entered.wait(), timeout=5)
+
+                        with self.assertLogs("web_backend.analysis_api", level="WARNING"):
+                            resp = await api.post(
+                                game_a + "/analysis",
+                                json={"role_id": self.role_id, "message_ids": ["1"]},
+                            )
+                        release_game_turn.set()
+                        await api.post(game_b + "/cancel", headers=self.key())
+
+                    self.assertEqual(resp.status_code, 200, resp.text)
+                    self.assertEqual(resp.json()["missing_message_ids"], ["1"])

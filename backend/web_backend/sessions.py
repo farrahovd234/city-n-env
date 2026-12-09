@@ -282,11 +282,12 @@ class GameSession:
         self.emit("game.completed")
         self.save()
 
-    async def play(self, factory, options, rag):
+    async def play(self, factory, options, rag, *, model_request_lock=None):
         settings, engine_options = split_game_options(options)
         engine = NegotiationEngine()
         for key, value in engine_options.items():
             setattr(engine, key, value)
+        engine.model_request_lock = model_request_lock
         roles = self.state["settings"]["roles"]
         engine.players = game_profiles({role["role_id"]: role["strategy"] for role in roles if role["strategy"]},
                                        factory)
