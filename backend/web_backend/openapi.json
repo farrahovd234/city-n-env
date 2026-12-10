@@ -2262,7 +2262,7 @@
           "max_dialogue_messages": {
             "type": "integer",
             "title": "Max Dialogue Messages",
-            "default": 15
+            "default": 20
           },
           "questionnaires": {
             "additionalProperties": {

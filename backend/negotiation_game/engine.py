@@ -16,8 +16,8 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from .schemas import (
     PlayerTurn, player_turn_tool_schema,
-    normalize_player_turn, player_turn_examples, public_speech, repeats_position,
-    strip_custom_instruction,
+    normalize_player_turn, player_turn_examples, public_speech,
+    repeats_history_mosaic, repeats_position, strip_custom_instruction,
 )
 from .rules import prepare_player_turn, is_owner, project_funding
 from .report import (
@@ -370,12 +370,9 @@ class NegotiationEngine:
                 self._debug_calls[-1].update(normalized_arguments=copy.deepcopy(normalized), normalization=changes)
                 answer = PlayerTurn.model_validate(normalized)
                 if not voting:
-                    if any(repeats_position(answer.speech, text) for text in other_speeches):
-                        raise _RepetitionError("speech повторяет чужую позицию. Напиши собственную реакцию от своей роли.")
-                    if any(repeats_position(answer.speech, text, same_speaker=True) for text in own_speeches):
-                        raise _RepetitionError(
-                            "speech повторяет твою прошлую реплику. Сформулируй новый аргумент, поправку или вопрос."
-                        )
+                    reason = self._repetition_reason(answer.speech, other_speeches, own_speeches)
+                    if reason is not None:
+                        raise _RepetitionError(reason)
                 candidate, action = prepare_player_turn(
                     answer, current["name"], state, levers_config, total_cost, voting)
             except (ValidationError, ValueError, OutputParserException) as exc:
@@ -437,6 +434,16 @@ class NegotiationEngine:
             state.update(candidate)
             return answer, action
 
+    @staticmethod
+    def _repetition_reason(speech: str, other_speeches: list[str], own_speeches: list[str]) -> str | None:
+        if any(repeats_position(speech, text) for text in other_speeches):
+            return "speech повторяет чужую позицию или фразу. Напиши собственную реакцию от своей роли."
+        if any(repeats_position(speech, text, same_speaker=True) for text in own_speeches):
+            return "speech пересказывает или повторяет твою прошлую реплику. Сформулируй новый аргумент, поправку или вопрос."
+        if repeats_history_mosaic(speech, [*other_speeches, *own_speeches]):
+            return "speech собрана из уже прозвучавших фрагментов. Ответь живой новой формулировкой по текущему раскладу."
+        return None
+
     async def _llm_fallback_speech(
         self,
         current: dict,
@@ -451,7 +458,7 @@ class NegotiationEngine:
         speaker = current["name"]
         recent = render_history(history[-4:]) if history else "(начало переговоров)"
         incoming = [
-            f"- @{d['from']}: {d.get('title', 'Взнос')} ({format_money(d['value']) if d.get('demand_type') == 'pledge' else d.get('value')})"
+            f"- {d['from']}: {d.get('title', 'Взнос')} ({format_money(d['value']) if d.get('demand_type') == 'pledge' else d.get('value')})"
             for d in state.get("demands", [])
             if d.get("target") == speaker and d.get("status") == "pending" and not d.get("withdrawn")
         ]
@@ -479,8 +486,8 @@ class NegotiationEngine:
         speech = public_speech(content, speaker)
         if not speech:
             return None
-        if any(repeats_position(speech, text) for text in other_speeches) or any(
-                repeats_position(speech, text, same_speaker=True) for text in own_speeches):
+        used = {row["command"] for row in getattr(self, "_live_history", []) if row["command"]}
+        if speech in used or self._repetition_reason(speech, other_speeches, own_speeches) is not None:
             return None
         return speech
 
@@ -1029,10 +1036,11 @@ class NegotiationEngine:
     ) -> int:
         names = [p["name"] for p in players]
 
-        # 1. Защита от голодания: участник, молчавший 3+ ходов, получает приоритет
+        # 1. Защита от голодания: участник, пропустивший полный круг (>= max(3, N) ходов), получает приоритет
+        starvation_limit = max(3, len(players))
         max_silent_turns = max(turns_silent.values(), default=0)
         starved_player = None
-        if max_silent_turns >= 3:
+        if max_silent_turns >= starvation_limit:
             candidates = [p_name for p_name in names
                           if turns_silent[p_name] == max_silent_turns and p_name != last_speaker_name]
             if candidates:
@@ -1064,7 +1072,11 @@ class NegotiationEngine:
         demanded = pending_demand_targets or set()
         next_speaker = max(
             eligible,
-            key=lambda p_name: (p_name in demanded, turns_silent[p_name], -name_to_idx[p_name]),
+            key=lambda p_name: (
+                turns_silent[p_name] + (1 if p_name in demanded else 0),
+                p_name in demanded,
+                -name_to_idx[p_name],
+            ),
         )
         return name_to_idx[next_speaker]
 
@@ -1088,7 +1100,7 @@ class NegotiationEngine:
             else:
                 pending_targets = {
                     d["target"] for d in state.get("demands", [])
-                    if d.get("status") == "pending" and not d.get("withdrawn")
+                    if d.get("status") == "pending" and not d.get("withdrawn") and not d.get("response")
                 }
                 current_idx = self._next_dynamic_speaker(
                     players, name_to_idx, turns_silent, dialogue_pairs,
@@ -1123,8 +1135,16 @@ class NegotiationEngine:
             )
             command = answer.speech if answer is not None else ""
             target_player = action.get("target")
-            dialogue_pairs.append((speaker, target_player))
-            pending_speaker_idx = name_to_idx.get(target_player)
+            route_target = target_player
+            if route_target is None:
+                demand_targets = [
+                    item["target"] for item in action.get("applied", [])
+                    if item.get("kind") == "DEMAND" and item.get("status") == "pending"
+                ]
+                if len(set(demand_targets)) == 1:
+                    route_target = demand_targets[0]
+            dialogue_pairs.append((speaker, route_target))
+            pending_speaker_idx = name_to_idx.get(route_target)
 
             history.append({
                 "turn": turn_counter,
@@ -1141,7 +1161,10 @@ class NegotiationEngine:
             # Проверка условий завершения торга и перехода к голосованию (Фаза 3)
             _, deficit = project_funding(state, total_cost)
             budget_covered = deficit <= 0
-            has_pending_demands = any(d.get("status") == "pending" for d in state.get("demands", []))
+            has_pending_demands = any(
+                d.get("status") == "pending" and not d.get("withdrawn")
+                for d in state.get("demands", [])
+            )
 
             # Переговоры не завершаются раньше, чем каждый участник высказался хотя бы дважды
             min_turns_to_finish = num_players * 2

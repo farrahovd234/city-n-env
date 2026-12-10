@@ -52,6 +52,24 @@ def public_speech(speech: str, speaker: str) -> str:
     return speech[:1].upper() + speech[1:]
 
 
+def _word_ngrams(tokens: list[str], n: int = 5) -> set[tuple[str, ...]]:
+    if len(tokens) < n:
+        return set()
+    return {tuple(tokens[i:i + n]) for i in range(len(tokens) - n + 1)}
+
+
+def _covered_fraction(words: list[str], ngrams: set[tuple[str, ...]], n: int = 5) -> float:
+    """Доля слов в words, входящих хотя бы в одну точную n-грамму из ngrams."""
+    if len(words) < n or not ngrams:
+        return 0.0
+    covered = [False] * len(words)
+    for i in range(len(words) - n + 1):
+        if tuple(words[i:i + n]) in ngrams:
+            for j in range(i, i + n):
+                covered[j] = True
+    return sum(covered) / len(words)
+
+
 def repeats_position(speech: str, earlier_speech: str, *, same_speaker: bool = False) -> bool:
     """Определяет дословное повторение чужой или собственной прошлой реплики."""
     words = re.findall(r"\w+", speech.casefold())
@@ -64,14 +82,27 @@ def repeats_position(speech: str, earlier_speech: str, *, same_speaker: bool = F
         return False
     matcher = SequenceMatcher(None, words, earlier, autojunk=False)
     match = matcher.find_longest_match()
-    if (match.size >= 12 and match.size * 2 >= len(words)) or matcher.ratio() >= 0.85:
+    if (match.size >= 12 and match.size * 2 >= len(words)) or matcher.ratio() >= 0.80:
+        return True
+    if _covered_fraction(words, _word_ngrams(earlier)) >= 0.55:
         return True
     if same_speaker:
         return False
-    return match.size >= 12 and any(
+    return match.size >= 16 or (match.size >= 12 and any(
         word in {"мы", "наш", "наше", "наши", "нам", "мой"}
         for word in words[match.a:match.a + match.size]
-    )
+    ))
+
+
+def repeats_history_mosaic(speech: str, earlier_speeches: list[str]) -> bool:
+    """Ловит реплики, склеенные из дословных фрагментов нескольких прошлых реплик."""
+    words = re.findall(r"\w+", speech.casefold())
+    if len(words) < 20 or not earlier_speeches:
+        return False
+    ngrams: set[tuple[str, ...]] = set()
+    for text in earlier_speeches:
+        ngrams.update(_word_ngrams(re.findall(r"\w+", text.casefold())))
+    return _covered_fraction(words, ngrams) >= 0.65
 
 
 class TurnSchema(BaseModel):

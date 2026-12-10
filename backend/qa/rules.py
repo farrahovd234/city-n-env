@@ -114,7 +114,7 @@ def _check_vote_result(state: dict, expected_votes: dict[str, str], expected_fun
     label = {"expected_votes": expected_votes, "expected_funding_kopecks": expected_funding_kopecks}
     assert state["status"] == "completed", (label, state["status"], state.get("error"))
     messages = state["messages"]
-    assert len(messages) == 15 and not any(message.get("skipped") for message in messages), (label, messages)
+    assert len(messages) == 20 and not any(message.get("skipped") for message in messages), (label, messages)
 
     items = {item["item_id"]: item for item in state["protocol"]["items"]}
     funding = sum(_kopecks(row["amount_rub"]) for row in items["project_funding"]["funding"])

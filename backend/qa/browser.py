@@ -303,7 +303,7 @@ async def check_draft_recovery_and_direct_start(context, provider_state):
     assert game["settings"]["setup_mode"] == "manual", game["settings"]["setup_mode"]
     assert answers_by_role(game)[ADMIN]["custom_instructions"] == instruction
     messages = game["messages"]
-    assert len(messages) == len({msg["message_id"] for msg in messages}) == 15
+    assert len(messages) == len({msg["message_id"] for msg in messages}) == draft["scenario"]["max_dialogue_messages"]
     speeches = page.locator("#debate-feed .speech-item")
     speech_roles = "nodes => nodes.map(node => node.dataset.roleId)"
     expected_roles = [msg["role_id"] for msg in messages]
@@ -441,13 +441,13 @@ async def check_assistant(page, path, *, recover):
     role = page.locator(f'#analysis-roles-nav .role-link[data-role-id="{NGO}"]')
     await role.click()
     await page.locator(f'[data-analyze-role="{NGO}"]').click()
-    await expect(page.get_by_text("Разобрано 3 из 3 реплик.", exact=True)).to_be_visible()
-    await expect(page.locator(".finding-observation")).to_have_text([OBSERVATION] * 3)
+    await expect(page.get_by_text("Разобрано 4 из 4 реплик.", exact=True)).to_be_visible()
+    await expect(page.locator(".finding-observation")).to_have_text([OBSERVATION] * 4)
     await expect(page.locator("#questionnaire-review-title")).to_have_text("Что изменить в анкете")
     await expect(page.locator(".questionnaire-advice").first).to_be_visible()
     if recover:
         assert requests == [(None, False), (missing_ids, False), (missing_ids[1:], True)], requests
-    return {"assistant_findings": 3, "assistant_recovery": recover, "questionnaire_review_loaded": True}
+    return {"assistant_findings": 4, "assistant_recovery": recover, "questionnaire_review_loaded": True}
 
 
 async def check_outcome(case: OutcomeCase, context, provider_state):
@@ -465,7 +465,7 @@ async def check_outcome(case: OutcomeCase, context, provider_state):
     assert game["protocol_status"] == case.protocol_status, game["protocol_status"]
     expected_for = sum(v == "for" for v in case.votes.values())
     assert game["vote_summary"]["for"] == expected_for, game["vote_summary"]
-    assert len(game["messages"]) == 15, len(game["messages"])
+    assert len(game["messages"]) == draft["scenario"]["max_dialogue_messages"], len(game["messages"])
 
     article = page.locator("#final-text-content")
     await expect(article).to_be_hidden()
