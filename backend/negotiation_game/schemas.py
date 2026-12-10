@@ -358,29 +358,24 @@ def normalize_player_turn(payload: dict, player_ids: dict,
 
 def player_turn_examples(player_ids: dict, levers_config: list[dict], voting: bool,
                          speaker: str | None = None) -> str:
-    """Полные образцы синтаксиса, не готовые решения за участника."""
-    empty = {"speech": "Публичная позиция участника.",
+    """Компактный образец синтаксиса без навязывания решений."""
+    empty = {"speech": "Позиция участника.",
              "own_contribution": {"action": "unchanged", "amount_millions": 0},
              "own_conditions": [], "pledge_demands": [], "condition_demands": [],
              "responses": [], "withdrawn_demands": [],
              "addressed_to": "everyone", "vote": "none"}
     if voting:
         empty["vote"] = "abstain"
-    examples = {"голосование" if voting else "без действий": empty}
-    if not voting:
-        target = next((pid for pid, name in player_ids.items() if name != speaker), None)
-        if target is not None:
-            pledge = copy.deepcopy(empty)
-            pledge["pledge_demands"] = [{"target": target, "amount_millions": 10,
-                                         "text": "Просим взнос 10 млн рублей.", "counter_to": ""}]
-            examples["денежное требование"] = pledge
-        # Используем реальное условие и его владельца только как пример формы.
-        for lever in levers_config:
-            owner_id = next((pid for pid, name in player_ids.items() if name == lever.get("owner")), None)
-            if owner_id and player_ids[owner_id] != speaker and lever.get("type") == "bool":
-                condition = copy.deepcopy(empty)
-                condition["condition_demands"] = [{"target": owner_id, "lever_id": lever["id"],
-                    "value_json": "true", "text": "Просим включить условие протокола.", "counter_to": ""}]
-                examples["требование условия"] = condition
-                break
-    return "ПРИМЕРЫ ФОРМАТА (не копируй решения и суммы): " + json.dumps(examples, ensure_ascii=False)
+        return "ПРИМЕР ФОРМАТА (не копируй решение): " + json.dumps(empty, ensure_ascii=False)
+    sample = copy.deepcopy(empty)
+    target = next((pid for pid, name in player_ids.items() if name != speaker), None)
+    if target is not None:
+        sample["pledge_demands"] = [{"target": target, "amount_millions": 10,
+                                     "text": "Просим взнос.", "counter_to": ""}]
+    for lever in levers_config:
+        owner_id = next((pid for pid, name in player_ids.items() if name == lever.get("owner")), None)
+        if owner_id and player_ids[owner_id] != speaker and lever.get("type") == "bool":
+            sample["condition_demands"] = [{"target": owner_id, "lever_id": lever["id"],
+                                            "value_json": "true", "text": "Просим условие.", "counter_to": ""}]
+            break
+    return "ПРИМЕР ФОРМАТА (не копируй суммы и решения): " + json.dumps(sample, ensure_ascii=False)

@@ -24,6 +24,7 @@ from .report import (
     format_money,
     render_profile,
     render_player_levers,
+    render_other_levers,
     render_state,
     render_draft_treaty,
     render_voter_checklist,
@@ -739,12 +740,7 @@ class NegotiationEngine:
             (name for name in state["player_ids"].values() if is_owner(lever.get("owner", ""), name)),
             lever.get("owner"))} for lever in levers_config]
         owned_ids = [lever["id"] for lever in contract_levers if lever["owner"] == speaker]
-        owner_ids = {name: player_id for player_id, name in state["player_ids"].items()}
-        demand_owners = {lever["id"]: owner_ids[lever["owner"]] for lever in contract_levers
-                         if lever["owner"] in owner_ids and lever["owner"] != speaker}
-        ownership = ("\nown_conditions: только " + json.dumps(owned_ids, ensure_ascii=False)
-                     + ". condition_demands: точный адресат для каждого условия "
-                     + json.dumps(demand_owners, ensure_ascii=False) + ".\n")
+        ownership = ("\nown_conditions: только " + json.dumps(owned_ids, ensure_ascii=False) + ".\n")
 
         if voting:
             contract = (
@@ -759,10 +755,6 @@ class NegotiationEngine:
                 "по тексту протокола и чек-листу. Не вставляй имя роли в начало, технические ID и true/false."
             )
         else:
-            conditions_meta = [
-                {k: lever[k] for k in ("id", "type", "allowed", "min_value", "max_value") if k in lever}
-                for lever in contract_levers
-            ]
             contract = (
                 "ФОРМАТ ВЫЗОВА PlayerTurn (переговоры, vote=none):\n"
                 "Верни один вызов PlayerTurn по схеме; обязательства и требования задаются полями, а не текстом speech. "
@@ -770,20 +762,20 @@ class NegotiationEngine:
                 "Входные суммы показаны в рублях, в аргументах указывай миллионы рублей. "
                 "Свой взнос: own_contribution={action:unchanged, amount_millions:0} или action=set (включая 0). "
                 "Свои условия: own_conditions (lever_id, value_json: строка вроде true/false, 36, 70%, holding). "
-                "Требования к другим: pledge_demands (amount_millions) и condition_demands (target — владелец условия). "
+                "Требования к другим: pledge_demands (amount_millions) и condition_demands (target — владелец условия из блока ЧУЖИЕ УСЛОВИЯ). "
                 "Для нового требования counter_to=\"\"; для встречного — точный id исходного. "
                 "Отвечать (responses: accept/reject/counter) может только адресат по id; при accept явно укажи свой взнос или условие. "
                 "Отзывать (withdrawn_demands) может только автор."
                 + ownership
                 + "УЧАСТНИКИ (player_id → имя): " + json.dumps(state["player_ids"], ensure_ascii=False)
-                + "\nУСЛОВИЯ (id, тип и допустимые значения): " + json.dumps(conditions_meta, ensure_ascii=False)
                 + "\n" + player_turn_examples(state["player_ids"], contract_levers, False, speaker)
             )
             speech_rules = (
                 "В speech пиши живую реплику от первого лица по-русски (2–4 предложения), как на заседании: "
-                "начни сразу с предложения, возражения, ответа или вопроса. "
-                "Реагируй на уже прозвучавшие позиции, не повторяй дословно ни чужие, ни свои прошлые реплики; "
+                "начни сразу с предложения, возражения, вопроса, возмущения или эмоционального давления. "
+                "Реагируй на уже прозвучавшие позиции, не пересказывай вступительную речь и не повторяй дословно прошлые реплики; "
                 "чужие взносы и условия не приписывай себе. "
+                "Не обещай и не отменяй чужие условия от своего лица: каждое условие меняет только его владелец. "
                 "Не выноси в речь имя роли перед текстом, технические ID, true/false и значения вроде shared — "
                 "пиши по-русски («заморозить тарифы», «разделить ответственность»). "
                 "Числа и лимиты бери только из текущего состояния протокола; справочные примеры не создают обязательств."
@@ -803,12 +795,12 @@ class NegotiationEngine:
                 "заяви начальный взнос и свои условия протокола. "
                 "Если предыдущие участники уже высказались, отреагируй на их позиции."
             )
-            banner = f"=== 🏛️ ЭТАП 1 ИЗ 3: ВСТУПИТЕЛЬНЫЕ ЗАЯВЛЕНИЯ (Выступление {turn_in_phase} из {phase_total}) ==="
+            banner = f"=== ЭТАП 1 ИЗ 3: ВСТУПИТЕЛЬНЫЕ ЗАЯВЛЕНИЯ (Выступление {turn_in_phase} из {phase_total}) ==="
         elif phase_key == "negotiation":
             deficit_clause = (
-                f"⚠️ Дефицит сметы: {format_money(deficit)}. Торгуйся, отвечай на требования и предлагай компромиссное распределение взносов и условий."
+                f"Дефицит сметы: {format_money(deficit)}. Торгуйся, отвечай на требования и предлагай компромиссное распределение взносов и условий."
                 if deficit > 0
-                else f"✅ Смета полностью покрыта ({format_money(total_cost)}). Можно переходить к согласованию итогового протокола."
+                else f"Смета полностью покрыта ({format_money(total_cost)}). Можно переходить к согласованию итогового протокола."
             )
             focus = ""
             if addressed_to_me:
@@ -818,24 +810,27 @@ class NegotiationEngine:
             stage_task = (
                 "ИДЕТ ЭТАП 2: ПЕРЕГОВОРЫ И СОГЛАСОВАНИЕ УСЛОВИЙ ПРОТОКОЛА. "
                 f"{deficit_clause}{focus} "
-                "Отвечай на аргументы и требования оппонентов, уточняй свой взнос и условия протокола, выдвигай встречные предложения. "
-                "Обращайся к конкретным сторонам по имени в речи и через addressed_to. "
+                "Не пересказывай свою первую речь и не дублируй уже зафиксированные тезисы без нового поворота. "
+                "Не обязательно каждый ход менять цифры или выдвигать уступку: можно выразить жёсткое недовольство, "
+                "надавить на последствия для людей, города или предприятия, потребовать ответа от конкретного владельца условия и активизировать остальных. "
+                "Обращайся к конкретным сторонам по имени в речи и через addressed_to, а требования по условиям адресуй строго их владельцу. "
                 "Обсуждай параметры текущего проекта: взносы, тарифы, датчики, сроки, мощность, льготы, мораторий и питьевую воду; "
                 "не выдумывай внешние структуры и источники средств."
             )
             status_tag = f"ДЕФИЦИТ: {format_money(deficit)}" if deficit > 0 else "БЮДЖЕТ СОБРАН"
-            banner = f"=== 💬 ЭТАП 2 ИЗ 3: ПЕРЕГОВОРЫ И ТОРГ (Раунд {turn_in_phase} из {phase_total}) | {status_tag} ==="
+            banner = f"=== ЭТАП 2 ИЗ 3: ПЕРЕГОВОРЫ И ТОРГ (Раунд {turn_in_phase} из {phase_total}) | {status_tag} ==="
         elif phase_key == "amendments":
             stage_task = (
-                "РАУНД 3: ПОПРАВКИ. Предложи итоговую поправку к проекту протокола или подтверди позицию с учётом последних реплик. "
+                "РАУНД 3: ПОПРАВКИ. Предложи итоговую поправку к проекту протокола или коротко обоснуй твёрдую позицию с учётом последних реплик, "
+                "не пересказывая свою вступительную речь. Можно дожать оппонента аргументом, предупредить о последствиях отказа или зафиксировать финальное условие. "
                 "Ответь на оставшиеся к твоей стороне требования и проверь свой допустимый потолок взноса. "
                 "Меняй только обязательства своей роли."
             )
-            banner = f"=== 🔔 РАУНД 3: ПОПРАВКИ (Выступление {turn_in_phase} из {phase_total}) ==="
+            banner = f"=== РАУНД 3: ПОПРАВКИ (Выступление {turn_in_phase} из {phase_total}) ==="
         else:
             voters = len(state["players"])
             threshold = majority_threshold if majority_threshold is not None else (voters // 2) + 1
-            deficit_info = f"Статус бюджета проекта: {'✅ ПОЛНОСТЬЮ ЗАКРЫТ' if deficit <= 0 else '⚠️ ДЕФИЦИТ ' + format_money(deficit)}."
+            deficit_info = f"Статус бюджета проекта: {'ПОЛНОСТЬЮ ЗАКРЫТ' if deficit <= 0 else 'ДЕФИЦИТ ' + format_money(deficit)}."
             stage_task = (
                 "ИДЕТ ЭТАП 3: ФИНАЛЬНОЕ ПОИМЕННОЕ ГОЛОСОВАНИЕ ПО ПРОЕКТУ ПРОТОКОЛА. "
                 f"{deficit_info} "
@@ -845,7 +840,7 @@ class NegotiationEngine:
                 "даже при остаточном дефиците сметы; дефицит не требует автоматического голоса против, "
                 "но влияет на сроки и исполнение проекта в модели последствий."
             )
-            banner = f"=== 🗳️ ЭТАП 3 ИЗ 3: ГОЛОСОВАНИЕ (Голос {turn_in_phase} из {phase_total}) ==="
+            banner = f"=== ЭТАП 3 ИЗ 3: ГОЛОСОВАНИЕ (Голос {turn_in_phase} из {phase_total}) ==="
 
         active_prompt = current["prompt"] if role_prompt is None else role_prompt
         sys_sections = [f"Ты представляешь сторону «{speaker}».\nРОЛЬ И СТРАТЕГИЯ:\n{active_prompt}"]
@@ -868,6 +863,9 @@ class NegotiationEngine:
         else:
             user_sections.append(f"ЭКОНОМИЧЕСКИЙ ПРОФИЛЬ:\n{render_profile(current['profile'], state, speaker)}")
             user_sections.append(render_player_levers(speaker, levers_config, state.get("levers", {})))
+            other_levers_block = render_other_levers(speaker, levers_config, state.get("levers", {}), state["player_ids"])
+            if other_levers_block:
+                user_sections.append(other_levers_block)
             if phase_key == "amendments":
                 user_sections.append(render_draft_treaty(state, levers_config, total_cost))
             else:
@@ -877,7 +875,7 @@ class NegotiationEngine:
                 if demand.get("target") != speaker or demand.get("status") != "pending" or demand.get("withdrawn"):
                     continue
                 val = format_money(demand["value"]) if demand.get("demand_type") == "pledge" else str(demand.get("value"))
-                incoming.append(f"- [{demand['id']}] @{demand['from']}: {demand.get('title', 'Взнос')} — {val}")
+                incoming.append(f"- [{demand['id']}] {demand['from']}: {demand.get('title', 'Взнос')} — {val}")
             if incoming:
                 user_sections.append("ТРЕБОВАНИЯ К ВАШЕЙ СТОРОНЕ (ответь через responses по id):\n" + "\n".join(incoming))
             if history:

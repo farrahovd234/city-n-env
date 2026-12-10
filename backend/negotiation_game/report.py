@@ -79,6 +79,31 @@ def render_player_levers(speaker: str, levers_config: list[dict], current_levers
     return "\n".join(lines)
 
 
+def render_other_levers(speaker: str, levers_config: list[dict], current_levers: dict, player_ids: dict[str, str]) -> str:
+    """Отображает чужие рычаги с точным владельцем (имя и player_id для condition_demands)."""
+    others = [lev for lev in levers_config if not is_owner(lev["owner"], speaker)]
+    if not others:
+        return ""
+    id_by_name = {name: pid for pid, name in player_ids.items()}
+    lines = ["ЧУЖИЕ УСЛОВИЯ (меняет только владелец — запрашивай через condition_demands):"]
+    for lev in others:
+        curr_val = current_levers.get(lev["id"], lev.get("default"))
+        owner_name = next((name for name in player_ids.values() if is_owner(lev["owner"], name)), lev["owner"])
+        owner_id = id_by_name.get(owner_name, "")
+        target_note = f", target={owner_id}" if owner_id else ""
+        constraints = []
+        if "allowed" in lev:
+            constraints.append(f"значения: {lev['allowed']}")
+        if "min_value" in lev or "max_value" in lev:
+            constraints.append(f"диапазон: {lev.get('min_value')}–{lev.get('max_value')}")
+        constraints_str = f"; {'; '.join(constraints)}" if constraints else ""
+        lines.append(
+            f"- {lev['title']} -> владелец: {owner_name} (lever_id={lev['id']}{target_note}, "
+            f"сейчас={curr_val}{constraints_str})"
+        )
+    return "\n".join(lines)
+
+
 def render_calculator(state: dict, total_cost: float) -> str:
     player_lines = []
     for name, p_data in state["players"].items():
@@ -104,10 +129,10 @@ def render_calculator(state: dict, total_cost: float) -> str:
 
 
 def render_state(state: dict, levers_config: list[dict], total_cost: float) -> str:
-    """Отрисовывает публичный Стол переговоров (калькулятор бюджета + доска условий + требования)."""
+    """Отрисовывает публичный Стол переговоров (бюджет + доска условий + требования)."""
     calc_block = render_calculator(state, total_cost)
 
-    lines = [calc_block, "\n📋 ДОСКА УСЛОВИЙ ПРОТОКОЛА:"]
+    lines = [calc_block, "\nДОСКА УСЛОВИЙ ПРОТОКОЛА:"]
     current_levers = state.get("levers", {})
     for lev in levers_config:
         lid = lev["id"]
@@ -117,24 +142,24 @@ def render_state(state: dict, levers_config: list[dict], total_cost: float) -> s
 
         if lev["type"] == "bool":
             status_mark = "ВКЛЮЧЕНО" if val else "НЕ ВКЛЮЧЕНО"
-            lines.append(f"  • [{status_mark}] {lev['title']} (@{owner}{cost_note})")
+            lines.append(f"- [{status_mark}] {lev['title']} (владелец: {owner}{cost_note})")
         else:
             unit = " мес." if lev.get("type") == "int" else ""
-            lines.append(f"  • [{val}{unit}] {lev['title']} (@{owner}{cost_note})")
+            lines.append(f"- [{val}{unit}] {lev['title']} (владелец: {owner}{cost_note})")
 
     active_demands = [d for d in state.get("demands", []) if not d.get("withdrawn")]
     if active_demands:
-        lines.append("\n⚡ ТРЕБОВАНИЯ СТОРОН:")
+        lines.append("\nТРЕБОВАНИЯ СТОРОН:")
         for d in active_demands:
-            status_icon = "✅ СОГЛАСОВАНО" if d.get("status") == "agreed" else "⏳ ОЖИДАЕТ"
+            status_mark = "СОГЛАСОВАНО" if d.get("status") == "agreed" else "ОЖИДАЕТ"
             d_id = f"[{d['id']}] " if d.get("id") else ""
             if d.get("demand_type") == "pledge":
-                lines.append(f"  • {d_id}[{status_icon}] @{d['from']} ➔ @{d['target']}: взнос {format_money(d['value'])}")
+                lines.append(f"- {d_id}[{status_mark}] {d['from']} -> {d['target']}: взнос {format_money(d['value'])}")
             else:
-                v_str = "ВКЛ" if d.get("value") is True else ("ВЫКЛ" if d.get("value") is False else str(d.get("value")))
-                lines.append(f"  • {d_id}[{status_icon}] @{d['from']} ➔ @{d['target']}: {d.get('title')} -> {v_str}")
+                v_str = "вкл" if d.get("value") is True else ("выкл" if d.get("value") is False else str(d.get("value")))
+                lines.append(f"- {d_id}[{status_mark}] {d['from']} -> {d['target']}: {d.get('title')} -> {v_str}")
     else:
-        lines.append("\n⚡ ТРЕБОВАНИЯ СТОРОН: активных требований нет.")
+        lines.append("\nТРЕБОВАНИЯ СТОРОН: активных требований нет.")
 
     return "\n".join(lines)
 
@@ -168,17 +193,17 @@ def render_draft_treaty(state: dict, levers_config: list[dict], total_cost: floa
         val = current_levers.get(lid, lev.get("default"))
         owner = lev["owner"]
         desc = lev.get("description", "")
-        cost_info = f" (расход стороны @{owner}: {format_money(lev['cost'])})" if lev.get("cost") else ""
+        cost_info = f", расход стороны {owner}: {format_money(lev['cost'])}" if lev.get("cost") else ""
 
         if lev["type"] == "bool":
             if val:
                 desc_str = f" — {desc}." if desc else "."
-                lines.append(f"- [ВКЛЮЧЕНО] {lev['title']} (@{owner}{cost_info}){desc_str}")
+                lines.append(f"- [ВКЛЮЧЕНО] {lev['title']} (владелец: {owner}{cost_info}){desc_str}")
             else:
-                lines.append(f"- [НЕ ВКЛЮЧЕНО] {lev['title']} (@{owner})")
+                lines.append(f"- [НЕ ВКЛЮЧЕНО] {lev['title']} (владелец: {owner})")
         else:
             unit = " мес." if lev.get("type") == "int" else ""
-            lines.append(f"- [УТВЕРЖДЕНО] {lev['title']}: {val}{unit} (@{owner})")
+            lines.append(f"- [УТВЕРЖДЕНО] {lev['title']}: {val}{unit} (владелец: {owner})")
 
     pending_demands = [d for d in state.get("demands", []) if d.get("status") == "pending" and not d.get("withdrawn")]
     if pending_demands:
@@ -186,10 +211,10 @@ def render_draft_treaty(state: dict, levers_config: list[dict], total_cost: floa
         for d in pending_demands:
             d_id = f"[{d['id']}] " if d.get("id") else ""
             if d.get("demand_type") == "pledge":
-                lines.append(f"- {d_id}@{d['from']} ➔ @{d['target']}: взнос {format_money(d['value'])}")
+                lines.append(f"- {d_id}{d['from']} -> {d['target']}: взнос {format_money(d['value'])}")
             else:
                 v_str = "вкл" if d.get("value") is True else ("выкл" if d.get("value") is False else str(d.get("value")))
-                lines.append(f"- {d_id}@{d['from']} ➔ @{d['target']}: {d.get('title')} ({v_str})")
+                lines.append(f"- {d_id}{d['from']} -> {d['target']}: {d.get('title')} ({v_str})")
 
     return "\n".join(lines)
 
@@ -208,19 +233,19 @@ def render_voter_checklist(speaker: str, profile: dict, state: dict, levers_conf
     limit = contribution_limit(p_state)
     financial_line = (f"Доля в управлении: {my_share:g}% (минимум: {attrs.get('min_share', 0):g}%)."
                       if limit is None else f"Доступно на взнос с учётом анкеты: {format_money(limit)}.")
-    deficit_info = "✅ ПОЛНОСТЬЮ ЗАКРЫТ (100% средств обеспечено)"
+    deficit_info = "ПОЛНОСТЬЮ ЗАКРЫТ (100% средств обеспечено)"
     if deficit > 0:
         deficit_info = (
-            f"⚠️ ДЕФИЦИТ {format_money(deficit)} "
+            f"ДЕФИЦИТ {format_money(deficit)} "
             "(принятие с дефицитом допустимо большинством голосов, но влияет на сроки и исполнение проекта)"
         )
 
     lines = [
-        f"🎯 ПЕРСОНАЛЬНЫЙ ЧЕК-ЛИСТ ДЛЯ СТОРОНЫ: @{speaker}",
+        f"ПЕРСОНАЛЬНЫЙ ЧЕК-ЛИСТ ДЛЯ СТОРОНЫ «{speaker}»:",
         f"1. Твои затраты: взнос {format_money(my_contrib)} + обязательства {format_money(my_spent_levers)} = {format_money(my_contrib + my_spent_levers)} (из бюджета {format_money(base_budget)}).",
         f"2. {financial_line}",
         f"3. Статус бюджета проекта: {deficit_info}.",
-        "4. Статус ключевых нефинансовых пунктов (обрати внимание на утвержденные гарантии в Разделе 2 выше!):",
+        "4. Статус ключевых нефинансовых пунктов (обрати внимание на утверждённые гарантии в разделе 2 выше):",
     ]
     current_levers = state.get("levers", {})
     for lev in levers_config:
@@ -240,13 +265,13 @@ def render_voter_checklist(speaker: str, profile: dict, state: dict, levers_conf
     if my_demands:
         lines.append("5. Статус твоих встречных требований к другим сторонам:")
         for d in my_demands:
-            st_str = {"agreed": "СОГЛАСОВАНО ✅", "withdrawn": "ОТОЗВАНО"}.get(d.get("status"), "НЕ СОГЛАСОВАНО ⏳")
+            st_str = {"agreed": "СОГЛАСОВАНО", "withdrawn": "ОТОЗВАНО"}.get(d.get("status"), "НЕ СОГЛАСОВАНО")
             if d.get("demand_type") == "pledge":
-                lines.append(f"   - Взнос @{d['target']} ({format_money(d['value'])}): {st_str}")
+                lines.append(f"   - Взнос {d['target']} ({format_money(d['value'])}): {st_str}")
             else:
                 lines.append(f"   - {d.get('title')}: {st_str}")
         if limit is None:
-            lines.append("   💡 Если второстепенные пожелания не удовлетворены, но твои главные красные линии соблюдены — прояви конструктивную позицию и готовность к компромиссу (допустимо голосовать ЗА или ВОЗДЕРЖАЛСЯ).")
+            lines.append("   Если второстепенные пожелания не удовлетворены, но главные красные линии соблюдены — прояви готовность к компромиссу (ЗА или ВОЗДЕРЖАЛСЯ).")
 
     red_lines = ("сверь зафиксированные условия с анкетой и индивидуальной инструкцией"
                  if limit is not None else
@@ -272,7 +297,7 @@ def render_history(history: list, *, recent_limit: int | None = None) -> str:
         act_type = action.get("type")
         speaker = item.get("speaker")
         target = item.get("target")
-        target_str = f" ➔ @{target}" if target else ""
+        target_str = f" -> {target}" if target else ""
         t_num = item.get("turn")
         compact = idx < split_at
 
@@ -295,10 +320,10 @@ def render_history(history: list, *, recent_limit: int | None = None) -> str:
                     counter = f" на {a['counter_to']}" if a.get("counter_to") else ""
                     prefix = f"Встречное требование{d_id} ({counter.strip()})" if counter else f"Требование{d_id}"
                     if d_type == "pledge":
-                        details.append(f"{prefix} к @{t_p}: взнос {format_money(a.get('value'))}")
+                        details.append(f"{prefix} к {t_p}: взнос {format_money(a.get('value'))}")
                     else:
-                        val_str = "ВКЛ" if a.get("value") is True else ("ВЫКЛ" if a.get("value") is False else str(a.get("value")))
-                        details.append(f"{prefix} к @{t_p}: {a.get('title')} ({val_str})")
+                        val_str = "вкл" if a.get("value") is True else ("выкл" if a.get("value") is False else str(a.get("value")))
+                        details.append(f"{prefix} к {t_p}: {a.get('title')} ({val_str})")
                 elif kind == "DEMAND_RESPONSE":
                     d_id = a.get("demand_id", "")
                     decision = a.get("decision", "")
@@ -307,7 +332,7 @@ def render_history(history: list, *, recent_limit: int | None = None) -> str:
                 elif kind == "DEMAND_WITHDRAWN":
                     details.append(f"Отозвано требование {a.get('demand_id', '')}")
                 elif kind == "REJECTED":
-                    details.append(f"⚠️ {a.get('reason')}")
+                    details.append(f"ОТКЛОНЕНО: {a.get('reason')}")
 
             detail_str = f" [{'; '.join(details)}]" if details else ""
             msg = action.get("message", "").strip()
