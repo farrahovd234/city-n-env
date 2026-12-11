@@ -2113,6 +2113,11 @@
               "abstain"
             ],
             "title": "Vote"
+          },
+          "comment": {
+            "type": "string",
+            "title": "Comment",
+            "default": ""
           }
         },
         "type": "object",
