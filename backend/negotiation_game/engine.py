@@ -51,6 +51,18 @@ def validate_bargaining_config(max_rounds: Any, bargaining_order: Any) -> tuple[
     return max_rounds, bargaining_order
 
 
+def _plural_ru(count: int, one: str, few: str, many: str) -> str:
+    n = abs(count) % 100
+    if 11 <= n <= 14:
+        return many
+    tail = n % 10
+    if tail == 1:
+        return one
+    if 2 <= tail <= 4:
+        return few
+    return many
+
+
 def _content_filter_reason(result: Any) -> str | None:
     if not isinstance(result, dict):
         return None
@@ -737,6 +749,9 @@ class NegotiationEngine:
         majority_threshold: int | None = None,
         forecast_context: str = "",
         role_prompt: str | None = None,
+        turns_spoken_by_me: int | None = None,
+        max_bargaining_turns: int | None = None,
+        bargaining_order: str | None = None,
     ) -> list:
         """Единая точка сборки [SystemMessage, HumanMessage] для любого этапа игры."""
         speaker = current["name"]
@@ -784,12 +799,13 @@ class NegotiationEngine:
                 "Реагируй на уже прозвучавшие позиции, не пересказывай вступительную речь и не повторяй дословно прошлые реплики; "
                 "чужие взносы и условия не приписывай себе. "
                 "Не обещай и не отменяй чужие условия от своего лица: каждое условие меняет только его владелец. "
-                "Не выноси в речь имя роли перед текстом, технические ID, true/false и значения вроде shared — "
-                "пиши по-русски («заморозить тарифы», «разделить ответственность»). "
-                "Числа и лимиты бери только из текущего состояния протокола; справочные примеры не создают обязательств."
+                "Не выноси в речь имя роли перед текстом, технические ID, true/false и латинские значения вроде shared, holding или city — "
+                "пиши живым русским языком своей роли («заморозить тарифы», «обоюдная вина», «вина холдинга») и не повторяй чужие формулировки дословно. "
+                "Числа, остаток сметы и лимиты бери только из раздела бюджета (не заявляй, что бюджет закрыт, если в расчёте не хватает средств)."
             )
 
-        _, deficit = project_funding(state, total_cost)
+        collected, deficit = project_funding(state, total_cost)
+        is_payer = (state["players"].get(speaker, {}).get("max_budget") or 0) > 0
         has_incoming = any(
             d.get("target") == speaker and d.get("status") == "pending"
             and not d.get("withdrawn") and not d.get("response")
@@ -798,19 +814,45 @@ class NegotiationEngine:
         addressed_to_me = bool(history and history[-1].get("target") == speaker)
 
         if phase_key == "positions":
+            horizon_word = _plural_ru(max_bargaining_turns, "реплика", "реплики", "реплик") if max_bargaining_turns is not None else ""
+            horizon_note = (
+                f" Впереди после вступлений — {max_bargaining_turns} {horizon_word} переговоров и финальный круг поправок (по 1 реплике от стороны)."
+                if max_bargaining_turns is not None else ""
+            )
             stage_task = (
                 "ИДЕТ ЭТАП 1: ВСТУПИТЕЛЬНЫЕ ЗАЯВЛЕНИЯ СТОРОН. "
-                "Озвучь стартовую позицию роли, финансовые рамки и ключевые требования; "
-                "заяви начальный взнос и свои условия протокола. "
-                "Если предыдущие участники уже высказались, отреагируй на их позиции."
+                "Озвучь стартовую позицию роли, интересы и ключевые требования; "
+                "заяви начальный взнос (если у стороны есть бюджет) и свои условия протокола. "
+                f"Если предыдущие участники уже высказались, отреагируй на их позиции.{horizon_note}"
             )
-            banner = f"=== ЭТАП 1 ИЗ 3: ВСТУПИТЕЛЬНЫЕ ЗАЯВЛЕНИЯ (Выступление {turn_in_phase} из {phase_total}) ==="
+            banner = f"=== ЭТАП 1 ИЗ 3: ВСТУПИТЕЛЬНЫЕ ЗАЯВЛЕНИЯ (выступление {turn_in_phase} из {phase_total}) ==="
         elif phase_key == "negotiation":
-            deficit_clause = (
-                f"Дефицит сметы: {format_money(deficit)}. Торгуйся, отвечай на требования и предлагай компромиссное распределение взносов и условий."
-                if deficit > 0
-                else f"Смета полностью покрыта ({format_money(total_cost)}). Можно переходить к согласованию итогового протокола."
-            )
+            remaining_after = max(0, phase_total - turn_in_phase)
+            num_players = len(state["players"])
+            rem_word = _plural_ru(remaining_after, "ход", "хода", "ходов")
+            rr_note = ""
+            if bargaining_order == "round_robin" and num_players > 0:
+                my_left = remaining_after // num_players
+                rr_note = f" (у твоей стороны останется ещё {my_left} {_plural_ru(my_left, 'ход', 'хода', 'ходов')} в этом этапе)"
+            if remaining_after == 0:
+                pacing_note = "Это последний ход этапа переговоров; дальше по 1 финальной реплике в поправках и голосование."
+            elif remaining_after < num_players:
+                pacing_note = (
+                    f"Завершение этапа: после этого хода в переговорах останется {remaining_after} {rem_word}{rr_note}, "
+                    "затем по 1 финальной реплике в поправках и голосование."
+                )
+            else:
+                pacing_note = (
+                    f"После этого хода в переговорах останется {remaining_after} {rem_word}{rr_note} "
+                    "и по 1 финальной реплике в поправках перед голосованием."
+                )
+            budget_note = ""
+            if is_payer:
+                budget_note = (
+                    f" В смете сейчас {format_money(collected)} из {format_money(total_cost)} (не хватает {format_money(deficit)})."
+                    if deficit > 0
+                    else f" Смета полностью закрыта ({format_money(total_cost)})."
+                )
             focus = ""
             if addressed_to_me:
                 focus += f" Предыдущая реплика ({history[-1]['speaker']}) адресована именно тебе — ответь на неё по существу."
@@ -818,38 +860,50 @@ class NegotiationEngine:
                 focus += " К твоей стороне есть открытые требования — явно ответь на них в responses (accept/reject/counter)."
             stage_task = (
                 "ИДЕТ ЭТАП 2: ПЕРЕГОВОРЫ И СОГЛАСОВАНИЕ УСЛОВИЙ ПРОТОКОЛА. "
-                f"{deficit_clause}{focus} "
-                "Не пересказывай свою первую речь и не дублируй уже зафиксированные тезисы без нового поворота. "
-                "Не обязательно каждый ход менять цифры или выдвигать уступку: можно выразить жёсткое недовольство, "
-                "надавить на последствия для людей, города или предприятия, потребовать ответа от конкретного владельца условия и активизировать остальных. "
+                f"{pacing_note}{budget_note}{focus} "
+                "Веди живой торг с позиции своей роли: отстаивай свои красные линии, добивайся уступок от нужных сторон и реагируй на последние реплики, не пересказывая вступление. "
                 "Обращайся к конкретным сторонам по имени в речи и через addressed_to, а требования по условиям адресуй строго их владельцу. "
                 "Обсуждай параметры текущего проекта: взносы, тарифы, датчики, сроки, мощность, льготы, мораторий и питьевую воду; "
                 "не выдумывай внешние структуры и источники средств."
             )
-            status_tag = f"ДЕФИЦИТ: {format_money(deficit)}" if deficit > 0 else "БЮДЖЕТ СОБРАН"
-            banner = f"=== ЭТАП 2 ИЗ 3: ПЕРЕГОВОРЫ И ТОРГ (Раунд {turn_in_phase} из {phase_total}) | {status_tag} ==="
+            banner = f"=== ЭТАП 2 ИЗ 3: ПЕРЕГОВОРЫ (ход {turn_in_phase} из {phase_total}, до поправок осталось {remaining_after}) ==="
         elif phase_key == "amendments":
-            stage_task = (
-                "РАУНД 3: ПОПРАВКИ. Предложи итоговую поправку к проекту протокола или коротко обоснуй твёрдую позицию с учётом последних реплик, "
-                "не пересказывая свою вступительную речь. Можно дожать оппонента аргументом, предупредить о последствиях отказа или зафиксировать финальное условие. "
-                "Ответь на оставшиеся к твоей стороне требования и проверь свой допустимый потолок взноса. "
-                "Меняй только обязательства своей роли."
+            remaining_speakers = max(0, phase_total - turn_in_phase)
+            speakers_note = (
+                f"после тебя выступят ещё {remaining_speakers} {_plural_ru(remaining_speakers, 'участник', 'участника', 'участников')}"
+                if remaining_speakers > 0 else "сразу после тебя начнётся голосование"
             )
-            banner = f"=== РАУНД 3: ПОПРАВКИ (Выступление {turn_in_phase} из {phase_total}) ==="
+            budget_note = (
+                f" В смете сейчас {format_money(collected)} из {format_money(total_cost)}, не хватает {format_money(deficit)}."
+                if (is_payer and deficit > 0)
+                else ""
+            )
+            stage_task = (
+                "РАУНД 3: ПОПРАВКИ. Это твоя последняя реплика перед голосованием: после неё менять свой взнос, условия и отвечать на требования уже нельзя "
+                f"({speakers_note}).{budget_note} "
+                "Предложи итоговую поправку к проекту протокола или коротко обоснуй свою позицию с учётом последних реплик, "
+                "не пересказывая вступительную речь. Ответь на оставшиеся к твоей стороне требования; меняй только обязательства своей роли."
+            )
+            banner = f"=== ЭТАП 3 (ПОПРАВКИ): ФИНАЛЬНАЯ РЕПЛИКА ПЕРЕД ГОЛОСОВАНИЕМ ({turn_in_phase} из {phase_total}) ==="
         else:
             voters = len(state["players"])
             threshold = majority_threshold if majority_threshold is not None else (voters // 2) + 1
-            deficit_info = f"Статус бюджета проекта: {'ПОЛНОСТЬЮ ЗАКРЫТ' if deficit <= 0 else 'ДЕФИЦИТ ' + format_money(deficit)}."
+            coverage_pct = round(collected / total_cost * 100) if total_cost else 100
+            deficit_info = (
+                "Статус бюджета проекта: ПОЛНОСТЬЮ ЗАКРЫТ (100%)."
+                if deficit <= 0
+                else f"Статус бюджета проекта: собрано {format_money(collected)} из {format_money(total_cost)} ({coverage_pct}%), ДЕФИЦИТ {format_money(deficit)}."
+            )
             stage_task = (
                 "ИДЕТ ЭТАП 3: ФИНАЛЬНОЕ ПОИМЕННОЕ ГОЛОСОВАНИЕ ПО ПРОЕКТУ ПРОТОКОЛА. "
                 f"{deficit_info} "
                 "Оцени зафиксированный проект протокола по своему чек-листу и красным линиям анкеты. "
                 "Допустимо голосовать ЗА (for), ПРОТИВ (against) или ВОЗДЕРЖАЛСЯ (abstain). "
-                f"Протокол принимается большинством голосов (не менее {threshold} из {voters}), "
-                "даже при остаточном дефиците сметы; дефицит не требует автоматического голоса против, "
-                "но влияет на сроки и исполнение проекта в модели последствий."
+                "Если личные обязательные красные линии твоей роли соблюдены, рабочий компромисс лучше срыва всего проекта; "
+                f"протокол принимается большинством голосов (не менее {threshold} из {voters}), "
+                "даже при остаточном дефиците сметы (умеренный дефицит сдвигает сроки, но позволяет начать стройку)."
             )
-            banner = f"=== ЭТАП 3 ИЗ 3: ГОЛОСОВАНИЕ (Голос {turn_in_phase} из {phase_total}) ==="
+            banner = f"=== ГОЛОСОВАНИЕ (Голос {turn_in_phase} из {phase_total}) ==="
 
         active_prompt = current["prompt"] if role_prompt is None else role_prompt
         sys_sections = [f"Ты представляешь сторону «{speaker}».\nРОЛЬ И СТРАТЕГИЯ:\n{active_prompt}"]
@@ -880,11 +934,21 @@ class NegotiationEngine:
             else:
                 user_sections.append(render_state(state, levers_config, total_cost))
             incoming = []
+            demand_labels = {"shared": "обоюдная вина", "holding": "вина холдинга", "city": "вина города"}
             for demand in state.get("demands", []):
                 if (demand.get("target") != speaker or demand.get("status") != "pending"
                         or demand.get("withdrawn") or demand.get("response")):
                     continue
-                val = format_money(demand["value"]) if demand.get("demand_type") == "pledge" else str(demand.get("value"))
+                if demand.get("demand_type") == "pledge":
+                    val = format_money(demand["value"])
+                else:
+                    raw_val = demand.get("value")
+                    if raw_val is True:
+                        val = "включить"
+                    elif raw_val is False:
+                        val = "отменить"
+                    else:
+                        val = demand_labels.get(str(raw_val), str(raw_val))
                 incoming.append(f"- [{demand['id']}] {demand['from']}: {demand.get('title', 'Взнос')} — {val}")
             if incoming:
                 user_sections.append("ТРЕБОВАНИЯ К ВАШЕЙ СТОРОНЕ (ответь через responses по id):\n" + "\n".join(incoming))
@@ -988,7 +1052,7 @@ class NegotiationEngine:
 
         return players, names, state, settings_data
 
-    async def _run_phase1(self, players: list[dict], state: dict, history: list[dict], rules: str, turn_counter: int, levers_config: list[dict], total_cost: float) -> int:
+    async def _run_phase1(self, players: list[dict], state: dict, history: list[dict], rules: str, turn_counter: int, levers_config: list[dict], total_cost: float, *, max_bargaining_turns: int | None = None) -> int:
         num_players = len(players)
         for p_idx in range(num_players):
             turn_counter += 1
@@ -1007,6 +1071,7 @@ class NegotiationEngine:
                 phase_total=num_players,
                 rag_context=rag_context,
                 role_prompt=rp,
+                max_bargaining_turns=max_bargaining_turns,
             )
 
             answer, action = await self._structured_turn(
@@ -1131,7 +1196,7 @@ class NegotiationEngine:
                 turns_silent[p_name] = 0 if p_name == speaker else turns_silent[p_name] + 1
 
             rag_context = await self._rag_context(speaker, current["profile"], history, 2)
-            build_messages = lambda rp, b_idx=b_turn: self._build_turn_messages(
+            build_messages = lambda rp, b_idx=b_turn, spoken=turns_spoken[speaker]: self._build_turn_messages(
                 phase_key="negotiation",
                 current=current,
                 state=state,
@@ -1142,6 +1207,8 @@ class NegotiationEngine:
                 phase_total=max_turns,
                 rag_context=rag_context,
                 role_prompt=rp,
+                turns_spoken_by_me=spoken,
+                bargaining_order=bargaining_order,
             )
 
             answer, action = await self._structured_turn(
@@ -1378,7 +1445,7 @@ class NegotiationEngine:
             if session is not None:
                 await session.begin_phase("positions")
             async with asyncio.timeout(game_timeout if session is None else None):
-                turn_counter = await self._run_phase1(players, state, history, rules, 0, levers_config, total_cost)
+                turn_counter = await self._run_phase1(players, state, history, rules, 0, levers_config, total_cost, max_bargaining_turns=max_turns)
                 if session is not None:
                     await session.begin_phase("negotiation")
                 turn_counter = await self._run_phase2(

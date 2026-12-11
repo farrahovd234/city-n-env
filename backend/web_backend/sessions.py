@@ -301,8 +301,8 @@ class GameSession:
                 self.state["phase"], "GAME_FAILED")
             self.fail(code, "Не удалось завершить текущий этап игры.")
             return
-        self.record["result_input"] = {key: raw[key] for key in (
-            "status", "state", "total_cost", "consensus_reached", "voting_summary")}
+        self.record["result_input"] = {key: raw[key] for key in ("status", "state", "total_cost",
+                                                                 "consensus_reached", "voting_summary")}
         self.record["result_input"]["players"] = [{key: role[key] for key in ("id", "name", "budget")}
                                                    for role in raw["players"]]
         self.state.update(protocol_status="accepted" if raw["consensus_reached"] else "rejected",

@@ -26,6 +26,34 @@ def format_money(amount) -> str:
     return "0 руб."
 
 
+def _short_money(amount: float) -> str:
+    text = format_money(amount)
+    return text.removesuffix(" руб.") if text.endswith(" млн руб.") else text
+
+
+def _funding_math_lines(state: dict, total_cost: float) -> list[str]:
+    total_c, deficit = project_funding(state, total_cost)
+    coverage_pct = round(total_c / total_cost * 100) if total_cost else 100
+    terms = [
+        _short_money(val)
+        for p_data in state["players"].values()
+        if (val := (p_data.get("contribution") or 0.0)) > 0
+    ]
+    formula = " + ".join(terms) if terms else "0 руб."
+    has_lever_spend = any((p_data.get("spent_on_levers") or 0.0) > 0 for p_data in state["players"].values())
+    lines = [
+        f"Итого в смете очистных (сумма взносов): {formula} = {format_money(total_c)} из {format_money(total_cost)} ({coverage_pct}%).",
+    ]
+    if deficit > 0:
+        extra = " (доп. расходы на условия, например подвоз воды, сюда не входят)" if has_lever_spend else ""
+        lines.append(
+            f"Не хватает до полной сметы: {format_money(total_cost)} - {format_money(total_c)} = {format_money(deficit)}{extra}."
+        )
+    else:
+        lines.append("Дефицит сметы: 0 руб. (бюджет полностью закрыт).")
+    return lines
+
+
 def render_profile(profile, state, speaker):
     attrs = profile.get("attrs", {})
     base_budget = profile.get("money", 0)
@@ -40,6 +68,8 @@ def render_profile(profile, state, speaker):
             f"Текущий зафиксированный взнос стороны в протоколе: {format_money(current_contrib)}",
             f"Доступно на взнос с учётом анкеты: {format_money(limit)}",
         ]
+        if current_contrib > 0:
+            lines.append(f"Ещё можно добавить к текущему взносу: {format_money(max(0.0, limit - current_contrib))}")
         if spent_on_levers > 0 and limit < base_budget:
             lines.append(
                 f"Важно: {format_money(spent_on_levers)} уже занято на условия протокола, "
@@ -125,14 +155,14 @@ def render_calculator(state: dict, total_cost: float) -> str:
 
     total_c, deficit = project_funding(state, total_cost)
     if deficit > 0:
-        deficit_status = f"ДЕФИЦИТ: {format_money(deficit)} (НЕ ЗАКРЫТ)"
+        deficit_status = f"не хватает {format_money(deficit)}"
     else:
-        deficit_status = "ДЕФИЦИТ: 0 руб. (100% ЗАКРЫТ)"
+        deficit_status = "смета закрыта на 100%"
 
     lines = [
         f"БЮДЖЕТ ПРОЕКТА (цель: {format_money(total_cost)}, собрано: {format_money(total_c)}, статус: {deficit_status}):",
         *player_lines,
-        f"Реальный дефицит сейчас: {format_money(deficit)} (считается только по зафиксированным взносам, без устных обещаний). Не заявляй о закрытии бюджета, пока статус не станет '100% ЗАКРЫТ'.",
+        *_funding_math_lines(state, total_cost),
     ]
     return "\n".join(lines)
 
@@ -182,9 +212,6 @@ def render_state(state: dict, levers_config: list[dict], total_cost: float) -> s
 
 def render_draft_treaty(state: dict, levers_config: list[dict], total_cost: float) -> str:
     """Формирует текст проекта протокола для поправок и голосования без таблиц."""
-    total_c, deficit = project_funding(state, total_cost)
-    total_s = sum(v["share"] for v in state["players"].values() if v.get("share") is not None)
-
     lines = [
         "Официальный проект протокола для согласования и голосования.",
         "1. Финансовый план:",
@@ -196,11 +223,7 @@ def render_draft_treaty(state: dict, levers_config: list[dict], total_cost: floa
         s_str = f"{s:g}%" if s > 0 else "0%"
         lines.append(f"- {name}: {c_str} ({s_str})")
 
-    lines.append(f"Суммарно подтверждено: {format_money(total_c)} из {format_money(total_cost)} ({total_s:g}%).")
-    if deficit > 0:
-        lines.append(f"Статус финансирования: ДЕФИЦИТ {format_money(deficit)}.")
-    else:
-        lines.append("Статус финансирования: БЮДЖЕТ ПОЛНОСТЬЮ ЗАКРЫТ (100%).")
+    lines.extend(_funding_math_lines(state, total_cost))
 
     lines.append("\n2. Условия реализации:")
     current_levers = state.get("levers", {})
@@ -244,7 +267,8 @@ def render_voter_checklist(speaker: str, profile: dict, state: dict, levers_conf
     my_spent_levers = p_state.get("spent_on_levers", 0.0)
     base_budget = profile.get("money", 0)
 
-    _, deficit = project_funding(state, total_cost)
+    collected, deficit = project_funding(state, total_cost)
+    coverage_pct = round(collected / total_cost * 100) if total_cost else 100
 
     limit = contribution_limit(p_state)
     financial_line = (f"Доля в управлении: {my_share:g}% (минимум: {attrs.get('min_share', 0):g}%)."
@@ -252,8 +276,8 @@ def render_voter_checklist(speaker: str, profile: dict, state: dict, levers_conf
     deficit_info = "ПОЛНОСТЬЮ ЗАКРЫТ (100% средств обеспечено)"
     if deficit > 0:
         deficit_info = (
-            f"ДЕФИЦИТ {format_money(deficit)} "
-            "(принятие с дефицитом допустимо большинством голосов, но влияет на сроки и исполнение проекта)"
+            f"собрано {coverage_pct}% сметы, дефицит {format_money(deficit)} "
+            "(принятие с умеренным дефицитом лучше полного срыва проекта, хоть и влияет на сроки)"
         )
 
     lines = [
@@ -286,8 +310,7 @@ def render_voter_checklist(speaker: str, profile: dict, state: dict, levers_conf
                 lines.append(f"   - Взнос {d['target']} ({format_money(d['value'])}): {st_str}")
             else:
                 lines.append(f"   - {d.get('title')}: {st_str}")
-        if limit is None:
-            lines.append("   Если второстепенные пожелания не удовлетворены, но главные красные линии соблюдены — прояви готовность к компромиссу (ЗА или ВОЗДЕРЖАЛСЯ).")
+        lines.append("   Если второстепенные пожелания (включая небольшое расхождение по взносам) не критичны и ключевые красные линии соблюдены — поддержи соглашение (for) или воздержись (abstain).")
 
     red_lines = ("сверь зафиксированные условия с анкетой и индивидуальной инструкцией"
                  if limit is not None else

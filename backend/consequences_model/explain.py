@@ -32,9 +32,9 @@ def execution_rules(protocol: Protocol, facts: dict[str, Any]) -> list[dict[str,
         if role not in owners:
             continue
         voted = f"«{VOTE_LABELS[protocol.votes[role]]}»"
-        text = f"голос {voted} → обязательства " + ("выполняются полностью, учитывается 100% взноса"
-                                                   if protocol.supports(role)
-                                                   else "выполняются частично, учитывается 50% взноса")
+        text = f"голос {voted} → обязательства " + ("выполняются частично, учитывается 50% взноса"
+                                                   if protocol.opposes(role)
+                                                   else "по принятому протоколу выполняются полностью, учитывается 100% взноса")
         rules.append(rule("Исполнение", f"{ROLE_LABELS[role]}: {text}.", SOURCE_FORMALIZATION))
 
     for condition, value in facts["conditions"].items():
@@ -58,7 +58,9 @@ def money_rules(protocol: Protocol, facts: dict[str, Any]) -> list[dict[str, str
     if not protocol.accepted:
         text = f"{covered}. Общая реконструкция не началась, поскольку протокол отклонён."
     elif facts["month"] is not None:
-        delays = [f"обещано {facts['promised_months']}"] + [f"+{months} — {reason}" for months, reason in facts["delays"]]
+        delays = [f"обещано {facts['promised_months']}"] + [
+            f"{months:+d} — {reason}" for months, reason in facts["delays"]
+        ]
         text = f"{covered} → очистные введены на {facts['month']}-м месяце: " + ", ".join(delays) + "."
     elif not meets_funding_threshold(paid, total):
         text = f"{covered}, меньше {MIN_COVERAGE_TO_BUILD:.0%} → очистные не введены за 10 лет."

@@ -65,8 +65,9 @@ VOTING_STRATEGY = (
     "1. Настаивайте на соблюдении ваших требований из блока [3]. "
     "Меняйте только собственные обязательства. Адресуйте требования к чужим условиям их владельцам.\n"
     "2. Протокол принимается большинством голосов (не менее 3 из 5), даже если смета 270 млн ₽ покрыта не полностью "
-    "(дефицит влияет на сроки и исполнение проекта). Если ваши красные линии соблюдены, оцените итоговый компромисс "
-    'и выберите голос ЗА (vote: "for"), ВОЗДЕРЖАЛСЯ (vote: "abstain") или ПРОТИВ (vote: "against"). Обоснуйте голос.\n'
+    "(умеренный дефицит влияет на сроки, но принятие компромисса лучше полного срыва проекта). "
+    "Если ваши ключевые красные линии соблюдены, оцените итоговый баланс и поддержите соглашение (vote: \"for\") "
+    "либо воздержитесь (vote: \"abstain\"), даже если второстепенные пожелания выполнены не полностью.\n"
     '3. Если ваши обязательные красные линии нарушены — голосуйте ПРОТИВ (vote: "against").'
 )
 
@@ -136,13 +137,19 @@ def vote_objections(role_id: str, answers: dict, state: dict) -> list[str]:
     for key, name in required.get(role_id, {}).items():
         if answers[key] and not levers[key]:
             objections.append(f"отсутствует обязательное условие «{name}»")
+    total_cost = float(state.get("total_cost") or 270 * MILLION)
+    total_pledged = sum((row.get("contribution") or 0) for row in state.get("players", {}).values())
+    budget_closed = total_pledged >= total_cost
     for key, (target_id, target_name) in CONTRIBUTION_REQUIREMENTS.items():
-        if key in answers:
+        if key in answers and not budget_closed:
             # Значения проверены по анкете. Для диапазона берём явную нижнюю границу.
             minimum = int(answers[key].split()[2].split("–")[0])
             pledge = state["players"][state["player_ids"][target_id]]["contribution"] or 0
-            if pledge < minimum * MILLION:
-                objections.append(f"взнос {target_name} ниже {minimum} млн ₽")
+            # Принудительное вето срабатывает при существенном недоборе; рабочее отклонение 10-20 млн остаётся на усмотрение модели.
+            if pledge < minimum * MILLION and (
+                total_pledged < 0.80 * total_cost or pledge < max(0, minimum - 20) * MILLION
+            ):
+                objections.append(f"взнос {target_name} существенно ниже {minimum} млн ₽")
     if role_id in {"regional_government", "city_residents", "environmental_ngo"} and timeline > answers["timeline"]:
         objections.append(f"срок реконструкции превышает {answers['timeline']} мес.")
     if role_id == "industrial_holding":
