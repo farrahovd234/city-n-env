@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from langchain_openai import ChatOpenAI
 
 from .analysis_api import register_analysis_routes
+from .judge_api import register_judge_routes
 from .results import illustration
 from .scenario import CONFIG, ROOT, build_rag, game_settings, public_scenario
 from .session_api import InteractiveGames, register_session_routes
@@ -70,6 +71,7 @@ def create_app(*, runs_dir=None, model_factory=None, images=None, embedding_base
 
     register_session_routes(app, interactive)
     register_analysis_routes(app, interactive)
+    register_judge_routes(app, interactive)
     frontend = ROOT.parent / "frontend"
     if frontend.is_dir():
         app.mount("/", StaticFiles(directory=frontend, html=True), name="frontend")
