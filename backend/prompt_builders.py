@@ -3,7 +3,7 @@
 from langchain_core.messages import HumanMessage, SystemMessage
 from consequences_model.catalog import TIMELINE_MONTHS
 from negotiation_game.report import render_draft_treaty, render_voter_checklist, render_history
-from PROMPT_CONFIG import (STATE_PROMPT, CASE_PROMPT, NEGOTIATION_CONTEXT, DOCLADCHIK_PROMPT,
+from PROMPT_CONFIG import (STATE_PROMPT, CASE_PROMPT, NEGOTIATION_CONTEXT, REPORT_PROMPT, ANSWER_PROMPT,
                            LISTENER_PROMPT, CUSTOM_INSTRUCTION_HEADING, ROLE_DESCRIPTIONS,
                            EXTENDED_TIMELINE_CONDITIONS, FINANCIAL_FIELDS,
                            CONTRIBUTION_REQUIREMENTS, STANDARD_TIMELINE,
@@ -83,7 +83,8 @@ def build_discussion_messages(*, current: dict, history: list[dict], kind: str,
                               chair: str, objections: list[dict] | None = None) -> list:
     """Only shared context, role strategy and the public conversation reach discussion models."""
     personal_prompt = current["prompt"]
-    instruction = LISTENER_PROMPT if kind == "objection" else DOCLADCHIK_PROMPT
+    instruction = {"statement": REPORT_PROMPT, "objection": LISTENER_PROMPT,
+                   "reply": ANSWER_PROMPT}[kind]
     system = "\n\n".join((STATE_PROMPT, PERSONAL_PROMPT_HEADING.format(strategy=personal_prompt),
                           CASE_PROMPT, NEGOTIATION_CONTEXT, instruction))
     lines = [DISCUSSION_TURN_TEXT.format(chair=chair, kind=kind)]
