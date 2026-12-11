@@ -768,6 +768,7 @@ class NegotiationEngine:
                 "Ссылки на участников — точные player_id (для всех — addressed_to=everyone). "
                 "Входные суммы показаны в рублях, в аргументах указывай миллионы рублей. "
                 "Свой взнос: own_contribution={action:unchanged, amount_millions:0} или action=set (включая 0). "
+                "Если в речи называешь или подтверждаешь свою сумму взноса — обязательно задай её через action=set. "
                 "Свои условия: own_conditions (lever_id, value_json: строка вроде true/false, 36, 70%, holding). "
                 "Требования к другим: pledge_demands (amount_millions) и condition_demands (target — владелец условия из блока ЧУЖИЕ УСЛОВИЯ). "
                 "Для нового требования counter_to=\"\"; для встречного — точный id исходного. "
@@ -790,7 +791,8 @@ class NegotiationEngine:
 
         _, deficit = project_funding(state, total_cost)
         has_incoming = any(
-            d.get("target") == speaker and d.get("status") == "pending" and not d.get("withdrawn")
+            d.get("target") == speaker and d.get("status") == "pending"
+            and not d.get("withdrawn") and not d.get("response")
             for d in state.get("demands", [])
         )
         addressed_to_me = bool(history and history[-1].get("target") == speaker)
@@ -879,7 +881,8 @@ class NegotiationEngine:
                 user_sections.append(render_state(state, levers_config, total_cost))
             incoming = []
             for demand in state.get("demands", []):
-                if demand.get("target") != speaker or demand.get("status") != "pending" or demand.get("withdrawn"):
+                if (demand.get("target") != speaker or demand.get("status") != "pending"
+                        or demand.get("withdrawn") or demand.get("response")):
                     continue
                 val = format_money(demand["value"]) if demand.get("demand_type") == "pledge" else str(demand.get("value"))
                 incoming.append(f"- [{demand['id']}] {demand['from']}: {demand.get('title', 'Взнос')} — {val}")
@@ -1033,8 +1036,13 @@ class NegotiationEngine:
         pending_speaker_idx: int | None,
         last_speaker_name: str | None,
         pending_demand_targets: set[str] | None = None,
+        turns_spoken: dict[str, int] | None = None,
     ) -> int:
         names = [p["name"] for p in players]
+        first_round = bool(turns_spoken) and any(turns_spoken.get(name, 0) == 0 for name in names)
+        if first_round and pending_speaker_idx is not None:
+            if turns_spoken.get(players[pending_speaker_idx]["name"], 0) > 0:
+                pending_speaker_idx = None
 
         # 1. Защита от голодания: участник, пропустивший полный круг (>= max(3, N) ходов), получает приоритет
         starvation_limit = max(3, len(players))
@@ -1069,6 +1077,10 @@ class NegotiationEngine:
         if pending_speaker_idx is not None and players[pending_speaker_idx]["name"] != last_speaker_name:
             return pending_speaker_idx
         eligible = [p_name for p_name in names if p_name != last_speaker_name] or names
+        if first_round:
+            unspoken = [p_name for p_name in eligible if turns_spoken.get(p_name, 0) == 0]
+            if unspoken:
+                eligible = unspoken
         demanded = pending_demand_targets or set()
         next_speaker = max(
             eligible,
@@ -1090,6 +1102,7 @@ class NegotiationEngine:
         pending_speaker_idx = None
         dialogue_pairs = []
         turns_silent = {p["name"]: 0 for p in players}
+        turns_spoken = {p["name"]: 0 for p in players}
         last_speaker_name = None
 
         for b_turn in range(max_turns):
@@ -1105,12 +1118,14 @@ class NegotiationEngine:
                 current_idx = self._next_dynamic_speaker(
                     players, name_to_idx, turns_silent, dialogue_pairs,
                     pending_speaker_idx, last_speaker_name, pending_targets,
+                    turns_spoken=turns_spoken,
                 )
             pending_speaker_idx = None
 
             current = players[current_idx]
             speaker = current["name"]
             last_speaker_name = speaker
+            turns_spoken[speaker] += 1
 
             for p_name in names:
                 turns_silent[p_name] = 0 if p_name == speaker else turns_silent[p_name] + 1

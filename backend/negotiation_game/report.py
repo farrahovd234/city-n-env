@@ -30,19 +30,28 @@ def render_profile(profile, state, speaker):
     attrs = profile.get("attrs", {})
     base_budget = profile.get("money", 0)
     p_state = state.get("players", {}).get(speaker, {})
+    current_contrib = p_state.get("contribution") or 0.0
     spent_on_levers = p_state.get("spent_on_levers", 0.0)
     limit = contribution_limit(p_state)
     if limit is not None:
-        return "\n".join((
+        lines = [
             f"Базовый бюджет стороны: {format_money(base_budget)}",
             f"Затраты на активированные обязательства: {format_money(spent_on_levers)}",
+            f"Текущий зафиксированный взнос стороны в протоколе: {format_money(current_contrib)}",
             f"Доступно на взнос с учётом анкеты: {format_money(limit)}",
-        ))
+        ]
+        if spent_on_levers > 0 and limit < base_budget:
+            lines.append(
+                f"Важно: {format_money(spent_on_levers)} уже занято на условия протокола, "
+                f"поэтому в фонд очистных вы можете внести не более {format_money(limit)} (не обещайте {format_money(base_budget)}!)."
+            )
+        return "\n".join(lines)
     effective_budget = max(0.0, base_budget - spent_on_levers)
 
     lines = [
         f"Базовый бюджет стороны: {format_money(base_budget)}",
         f"Затраты на активированные обязательства: {format_money(spent_on_levers)}",
+        f"Текущий зафиксированный взнос стороны в протоколе: {format_money(current_contrib)}",
         f"Доступно на взнос в очистные сооружения: {format_money(effective_budget)}",
         f"Минимально приемлемая доля в проекте: {attrs.get('min_share', 0):g}%",
         f"Комфортная доля: {attrs.get('comfort_share', 0):g}%",
@@ -123,7 +132,7 @@ def render_calculator(state: dict, total_cost: float) -> str:
     lines = [
         f"БЮДЖЕТ ПРОЕКТА (цель: {format_money(total_cost)}, собрано: {format_money(total_c)}, статус: {deficit_status}):",
         *player_lines,
-        f"Реальный дефицит сейчас: {format_money(deficit)}. Не заявляй о закрытии бюджета, пока статус не станет '100% ЗАКРЫТ'.",
+        f"Реальный дефицит сейчас: {format_money(deficit)} (считается только по зафиксированным взносам, без устных обещаний). Не заявляй о закрытии бюджета, пока статус не станет '100% ЗАКРЫТ'.",
     ]
     return "\n".join(lines)
 
@@ -151,7 +160,14 @@ def render_state(state: dict, levers_config: list[dict], total_cost: float) -> s
     if active_demands:
         lines.append("\nТРЕБОВАНИЯ СТОРОН:")
         for d in active_demands:
-            status_mark = "СОГЛАСОВАНО" if d.get("status") == "agreed" else "ОЖИДАЕТ"
+            if d.get("status") == "agreed":
+                status_mark = "СОГЛАСОВАНО"
+            elif d.get("response") == "reject":
+                status_mark = "ОТКЛОНЕНО"
+            elif d.get("response") == "counter":
+                status_mark = "ВСТРЕЧНОЕ"
+            else:
+                status_mark = "ОЖИДАЕТ"
             d_id = f"[{d['id']}] " if d.get("id") else ""
             if d.get("demand_type") == "pledge":
                 lines.append(f"- {d_id}[{status_mark}] {d['from']} -> {d['target']}: взнос {format_money(d['value'])}")

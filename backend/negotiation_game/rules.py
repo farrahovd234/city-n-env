@@ -163,6 +163,7 @@ def prepare_player_turn(answer: PlayerTurn, speaker: str, state: dict,
         demand.update(withdrawn=True, status="withdrawn")
         applied.append({"kind": "DEMAND_WITHDRAWN", "demand_id": demand_id})
 
+    prior_demands = list(candidate["demands"])
     for demand in answer.demands:
         if demand.target not in names_by_id:
             raise ValueError(f"Неизвестный player_id {demand.target}")
@@ -177,6 +178,12 @@ def prepare_player_turn(answer: PlayerTurn, speaker: str, state: dict,
         else:
             lev = condition_value(demand.lever_id, demand.value, recipient)
             value, title = demand.value, lev["title"]
+        for old in prior_demands:
+            if (old.get("status") == "pending" and not old.get("withdrawn")
+                    and old.get("from") == speaker and old.get("target") == recipient
+                    and old.get("demand_type") == demand.demand_type
+                    and old.get("lever_id") == demand.lever_id):
+                old.update(withdrawn=True, status="withdrawn", superseded=True)
         # counter_to ссылается на проверенный выше ответ адресата.
         seq = candidate.get("next_demand_id", 1)
         demand_id = f"d{seq}"
