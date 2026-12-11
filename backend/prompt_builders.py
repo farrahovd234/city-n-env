@@ -3,6 +3,7 @@
 from langchain_core.messages import HumanMessage, SystemMessage
 from consequences_model.catalog import TIMELINE_MONTHS
 from negotiation_game.report import render_draft_treaty, render_voter_checklist, render_history, format_money
+from negotiation_game.rules import contribution_limit, is_owner
 from PROMPT_CONFIG import (STATE_PROMPT, CASE_PROMPT, NEGOTIATION_CONTEXT, REPORT_PROMPT, ANSWER_PROMPT,
                            LISTENER_PROMPT, CUSTOM_INSTRUCTION_HEADING, ROLE_DESCRIPTIONS,
                            EXTENDED_TIMELINE_CONDITIONS, FINANCIAL_FIELDS,
@@ -97,6 +98,28 @@ def build_discussion_messages(*, current: dict, history: list[dict], kind: str,
     contract.extend(f"- {lever['title']} ({lever['id']}): {state['levers'][lever['id']]}"
                     for lever in levers_config)
     lines.append("\n".join(contract))
+    if kind in {"statement", "reply"}:
+        player = state["players"].get(current["name"], {})
+        if "max_budget" in player and "spent_on_levers" in player:
+            limit = contribution_limit(player)
+            if limit is not None:
+                lines.append("Финансовое правило твоего хода: собственный взнос вместе с затратами на "
+                             "активные собственные условия не может превысить бюджет и потолок анкеты. "
+                             f"При текущих условиях предел взноса: {format_money(limit)}. "
+                             "Если меняешь условия, пересчитай предел для нового состояния; "
+                             "это относится и к взносу, оставленному без изменений.")
+            for lever in levers_config:
+                cost = float(lever.get("cost", 0))
+                if (cost <= 0 or lever.get("type") != "bool"
+                        or not is_owner(lever.get("owner", ""), current["name"])):
+                    continue
+                other_spending = player["spent_on_levers"] - (
+                    cost if state["levers"].get(lever["id"]) is True else 0)
+                with_lever = max(0.0, player["max_budget"] - other_spending - cost)
+                if player.get("contribution_cap") is not None:
+                    with_lever = min(with_lever, player["contribution_cap"])
+                lines.append(f"Если установить {lever['id']}=true, взнос не более "
+                             f"{format_money(with_lever)} (условие стоит {format_money(cost)}).")
     if history:
         lines.append(DISCUSSION_HISTORY_HEADING + render_history(history))
     if kind == "reply":
