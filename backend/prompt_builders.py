@@ -1,0 +1,111 @@
+"""Build model messages and role strategies from PROMPT_CONFIG data."""
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from consequences_model.catalog import TIMELINE_MONTHS
+from negotiation_game.report import render_draft_treaty, render_voter_checklist, render_history
+from PROMPT_CONFIG import (STATE_PROMPT, CASE_PROMPT, NEGOTIATION_CONTEXT, DOCLADCHIK_PROMPT,
+                           LISTENER_PROMPT, CUSTOM_INSTRUCTION_HEADING, ROLE_DESCRIPTIONS,
+                           EXTENDED_TIMELINE_CONDITIONS, FINANCIAL_FIELDS,
+                           CONTRIBUTION_REQUIREMENTS, STANDARD_TIMELINE,
+                           STRATEGY_SECTIONS, STRATEGY_TEXT, PERSONAL_PROMPT_HEADING,
+                           DISCUSSION_TURN_TEXT, DISCUSSION_HISTORY_HEADING,
+                           DISCUSSION_OBJECTIONS_HEADING, DISCUSSION_OBJECTION_LINE,
+                           VOTING_PROMPT, VOTING_TURN_TEXT, VOTING_FORECAST_HEADING)
+
+def build_strategy(role_id: str, answers: dict, own_conditions: list[dict], budget: int, questionnaire: dict) -> str:
+    condition_titles = [condition["title"] for condition in own_conditions]
+    owned = {condition["id"] for condition in own_conditions}
+    funding = []
+    if "max_money" in answers:
+        def amount(value):
+            percent = (STRATEGY_TEXT["percent"].format(percent=round(value / 270 * 100))
+                       if role_id != "regional_government" else "")
+            return STRATEGY_TEXT["amount"].format(value=value, percent=percent)
+
+        funding.append(STRATEGY_TEXT["budget"].format(budget=budget))
+        water_supply = role_id == "city_administration" and answers["water_supply"]
+        cap = min(answers["max_money"], 10) if water_supply else answers["max_money"]
+        if water_supply:
+            funding.append(STRATEGY_TEXT["water_reserve"])
+        if "start_money" in answers:
+            funding.append(STRATEGY_TEXT["start_money"].format(amount=amount(answers["start_money"])))
+        comfort = answers["comfort_money"]
+        funding.extend((
+            STRATEGY_TEXT["comfort_money"].format(amount=amount(comfort)),
+            STRATEGY_TEXT["max_money"].format(amount=amount(cap)),
+        ))
+    else:
+        funding.append(STRATEGY_TEXT["zero_money"])
+
+    positions = []
+    for field in questionnaire["fields"]:
+        key = field["id"]
+        if key in FINANCIAL_FIELDS or not field["options"]:
+            continue
+        value = answers[key]
+        if bounds := field.get("number_range"):
+            choice = next((option["label"] for option in field["options"] if option["value"] == value),
+                          f"{value} {bounds['unit']}")
+        else:
+            choice = next(option["label"] for option in field["options"] if option["value"] == value)
+        if key == "timeline" and role_id in EXTENDED_TIMELINE_CONDITIONS and STANDARD_TIMELINE < value < TIMELINE_MONTHS[1]:
+            choice += f" ({EXTENDED_TIMELINE_CONDITIONS[role_id]})"
+        if key == "tax_relief" and role_id == "industrial_holding" and value:
+            choice = STRATEGY_TEXT["tax_relief"].format(comfort_money=answers["comfort_money"])
+        if key in owned:
+            stance = STRATEGY_TEXT["owned"]
+        elif key in CONTRIBUTION_REQUIREMENTS:
+            stance = STRATEGY_TEXT["contribution_demand"]
+            choice = value
+        else:
+            stance = STRATEGY_TEXT["other"]
+        positions.append(STRATEGY_TEXT["position"].format(label=field["label"], stance=stance, choice=choice))
+
+    strategy = "\n".join((
+        STRATEGY_SECTIONS[0],
+        ROLE_DESCRIPTIONS[role_id],
+        STRATEGY_TEXT["own_conditions"].format(conditions=", ".join(condition_titles)),
+        "",
+        STRATEGY_SECTIONS[1],
+        *funding,
+        "",
+        STRATEGY_SECTIONS[2],
+        *positions,
+
+
+    ))
+    if answers["custom_instructions"]:
+        strategy += CUSTOM_INSTRUCTION_HEADING + answers["custom_instructions"]
+    return strategy
+
+
+def build_discussion_messages(*, current: dict, history: list[dict], kind: str,
+                              chair: str, objections: list[dict] | None = None) -> list:
+    """Only shared context, role strategy and the public conversation reach discussion models."""
+    personal_prompt = current["prompt"]
+    instruction = LISTENER_PROMPT if kind == "objection" else DOCLADCHIK_PROMPT
+    system = "\n\n".join((STATE_PROMPT, PERSONAL_PROMPT_HEADING.format(strategy=personal_prompt),
+                          CASE_PROMPT, NEGOTIATION_CONTEXT, instruction))
+    lines = [DISCUSSION_TURN_TEXT.format(chair=chair, kind=kind)]
+    if history:
+        lines.append(DISCUSSION_HISTORY_HEADING + render_history(history))
+    if kind == "reply":
+        lines.append(DISCUSSION_OBJECTIONS_HEADING + "\n".join(
+            DISCUSSION_OBJECTION_LINE.format(speaker=item["speaker"], speech=item["command"])
+            for item in objections or []))
+    return [SystemMessage(content=system), HumanMessage(content="\n\n".join(lines))]
+
+
+def build_voting_messages(*, current: dict, state: dict, levers_config: list[dict],
+                          total_cost: float, turn_number: int, total_voters: int,
+                          majority_threshold: int, forecast_context: str = "") -> list:
+    """The final protocol is shown only when each role votes."""
+    speaker = current["name"]
+    system = "\n\n".join((STATE_PROMPT, PERSONAL_PROMPT_HEADING.format(strategy=current["prompt"]),
+                           CASE_PROMPT, NEGOTIATION_CONTEXT, VOTING_PROMPT))
+    user = [VOTING_TURN_TEXT.format(turn=turn_number, total=total_voters, threshold=majority_threshold),
+            render_draft_treaty(state, levers_config, total_cost),
+            render_voter_checklist(speaker, current["profile"], state, levers_config, total_cost)]
+    if forecast_context:
+        user.append(VOTING_FORECAST_HEADING + forecast_context)
+    return [SystemMessage(content=system), HumanMessage(content="\n\n".join(user))]
