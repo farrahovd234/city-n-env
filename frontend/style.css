@@ -1493,6 +1493,12 @@ input[type="checkbox"] {
   color: var(--err);
 }
 
+.judge-objection {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
 .doc-details summary {
   font-size: var(--text-body);
   font-weight: 700;
@@ -1591,6 +1597,16 @@ input[type="checkbox"] {
   width: 100%;
 }
 
+.final-review {
+  display: grid;
+  gap: 16px;
+  margin-bottom: 28px;
+}
+
+.final-review .action-btn-solid {
+  justify-self: start;
+}
+
 .journal-archive {
   border-top: 1px solid var(--ink);
   padding-top: 14px;
@@ -1618,7 +1634,7 @@ input[type="checkbox"] {
 }
 
 /* ==========================================================================
-   ЭКРАН 6: ASSISTANT (Помощник)
+   ЭКРАН 6: ASSISTANT (Судья)
    ========================================================================== */
 .analysis {
   display: grid;
