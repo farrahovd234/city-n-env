@@ -29,18 +29,6 @@ PUBLIC_CONDITIONS = {
     "guilt": {"shared": "разделённая ответственность", "holding": "ответственность холдинга", "city": "ответственность города"},
 }
 CONDITION_ASSIGNMENT = rf"\b({'|'.join(PUBLIC_CONDITIONS)})\s*[:=]\s*(true|false|shared|holding|city)\b"
-CUSTOM_INSTRUCTION_HEADING = "\n\nИндивидуальная инструкция от участника:\n"
-
-
-def strip_custom_instruction(prompt: str) -> tuple[str, bool]:
-    """Удаляет блок свободной инструкции из стратегии роли, сохраняя ответы анкеты."""
-    for marker in (CUSTOM_INSTRUCTION_HEADING, CUSTOM_INSTRUCTION_HEADING.strip()):
-        idx = prompt.find(marker)
-        if idx != -1:
-            return prompt[:idx].rstrip(), True
-    return prompt, False
-
-
 def public_speech(speech: str, speaker: str) -> str:
     """Translate explicit model fields without interpreting any game action."""
     speech = re.sub(rf"\s*\((?:{CONDITION_ASSIGNMENT}|shared|holding|city)\)", "", speech)
