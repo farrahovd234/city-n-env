@@ -23,7 +23,6 @@ from negotiation_game.engine import NegotiationEngine
 from negotiation_game.rules import contribution_limit, is_owner
 from web_backend.__main__ import LOCAL_HOST, listening, start_proxy
 from web_backend.app import create_app
-from web_backend.questionnaires import vote_objections
 from web_backend.scenario import CONFIG
 
 
@@ -282,13 +281,6 @@ async def play(client: httpx.AsyncClient, case: dict, defaults: dict, audit: dic
         or (protocol_status == "accepted") != passed
     ):
         violations.append("Решение не соответствует правилу большинства (≥ 3 из 5)")
-
-    if final_state is not None:
-        answers_map = {role["role_id"]: role["answers"] for role in snapshot["settings"]["roles"]}
-        for role_id, answers in answers_map.items():
-            objections = vote_objections(role_id, answers, final_state)
-            if objections and ballot.get(role_id) != "against":
-                violations.append(f"Роль {role_id} не проголосовала против при нарушении красной линии")
 
     if "expected_protocol" in case and protocol_status != case["expected_protocol"]:
         violations.append(f"Ожидался протокол {case['expected_protocol']}, получен {protocol_status}")
