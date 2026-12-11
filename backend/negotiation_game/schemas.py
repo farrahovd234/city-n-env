@@ -136,7 +136,7 @@ class ContributionInput(TurnSchema):
 class ConditionInput(TurnSchema):
     lever_id: TurnText
     value_json: TurnText = Field(
-        description='Значение условия как JSON-строка: для bool строго true или false (без кавычек); для int число; для строкового enum точное допустимое значение.'
+        description='Значение условия строкой: для bool true/false; для int число; для строкового enum точное допустимое значение, например 100% или 70% для plant_mode.'
     )
 
 
@@ -153,35 +153,49 @@ class PlayerTurnInput(TurnSchema):
     vote: Literal["none", "for", "against", "abstain"]
 
 
+class PlayerVoteInput(TurnSchema):
+    speech: TurnText
+    vote: Vote
+
+
 def player_turn_tool_schema(player_ids: dict, voting: bool = False,
                             levers_config: list[dict] | None = None, speaker: str | None = None) -> dict:
     """Транспортная схема; внутренний PlayerTurn проверяется после нормализации.
 
-    Два варианта требования разделены для генератора. Игровые проверки остаются
-    обязательными: JSON Schema не выражает права владельцев и состояние игры.
+    Игровые проверки остаются обязательными: JSON Schema не выражает
+    права владельцев и состояние игры.
     """
-    schema = copy.deepcopy(PlayerTurnInput.model_json_schema())
+    schema = copy.deepcopy((PlayerVoteInput if voting else PlayerTurnInput).model_json_schema())
     schema["title"] = "PlayerTurn"
+    if voting:
+        return schema
     ids = list(player_ids)
     if not ids:
         raise ValueError("Нет допустимых player_id")
     definitions = schema["$defs"]
     fields = schema["properties"]
     if levers_config:
-        own = [lever["id"] for lever in levers_config if speaker is None or lever["owner"] == speaker]
+        own_levers = [lever for lever in levers_config if speaker is None or lever["owner"] == speaker]
+        own = [lever["id"] for lever in own_levers]
         if own:
             definitions["ConditionInput"]["properties"]["lever_id"]["enum"] = own
+            formats = []
+            for lever in own_levers:
+                if "allowed" in lever:
+                    values = ", ".join(str(value) for value in lever["allowed"])
+                elif lever["type"] == "bool":
+                    values = "true, false"
+                else:
+                    values = f"целое число от {lever['min_value']} до {lever['max_value']}"
+                formats.append(f"{lever['id']}: {values}")
+            fields["own_conditions"]["description"] = (
+                "Указывай только явно выбранные собственные условия; если значение не выбрано, "
+                "не добавляй условие. Для value_json используй ровно одно из допустимых значений: "
+                + "; ".join(formats))
         fields["own_conditions"]["maxItems"] = len(own)
     fields["addressed_to"] = {"type": "string", "enum": [*ids, "everyone"],
                               "description": "Точный player_id; обращение ко всем — everyone"}
-    if voting:
-        definitions["ContributionInput"]["properties"]["action"]["enum"] = ["unchanged"]
-        definitions["ContributionInput"]["properties"]["amount_millions"]["maximum"] = 0
-        fields["addressed_to"]["enum"] = ["everyone"]
-        fields["own_conditions"]["maxItems"] = 0
-        fields["vote"] = {"type": "string", "enum": ["for", "against", "abstain"]}
-    else:
-        fields["vote"] = {"type": "string", "enum": ["none"]}
+    fields["vote"] = {"type": "string", "enum": ["none"]}
     return schema
 
 
@@ -201,14 +215,22 @@ def decode_player_turn_input(payload: dict, levers_config: list[dict] | None = N
                 return aliases[normalized]
         # Это явный выбор из enum строкового условия, без дополнительного
         # JSON-кодирования. Произвольные строки и значения других типов не угадываем.
-        if condition.get("type") == "str" and text in condition.get("allowed", []):
-            return text
+        if condition.get("type") == "str":
+            allowed = condition.get("allowed", [])
+            if text in allowed:
+                return text
+            # У процентного enum запись числа без знака процента однозначна.
+            if text.isdecimal() and f"{text}%" in allowed:
+                return f"{text}%"
         try:
-            return json.loads(text)
+            value = json.loads(text)
         except ValueError as exc:
             allowed = condition.get("allowed")
             hint = f"; допустимые строки: {allowed}" if condition.get("type") == "str" else ""
             raise ValueError(f"{path}.value_json: неверное значение {text!r} условия {lever_id}{hint}") from exc
+        if condition.get("type") == "str" and type(value) is int and f"{value}%" in condition.get("allowed", []):
+            return f"{value}%"
+        return value
 
     own_levers = {}
     for index, condition in enumerate(wire.own_conditions):
@@ -229,10 +251,15 @@ def decode_player_turn_input(payload: dict, levers_config: list[dict] | None = N
 
 def normalize_player_turn(payload: dict, player_ids: dict,
                           audit: list[dict] | None = None,
-                          levers_config: list[dict] | None = None) -> tuple[dict, list[dict]]:
+                          levers_config: list[dict] | None = None,
+                          voting: bool = False) -> tuple[dict, list[dict]]:
     """Только однозначные преобразования; суммы и смысл действий не исправляются."""
     if not isinstance(payload, dict):
         raise ValueError("PlayerTurn должен быть JSON-объектом")
+    if voting:
+        vote = PlayerVoteInput.model_validate(payload)
+        return {"speech": vote.speech, "own_contribution_millions": None,
+                "own_levers": {}, "addressed_to": None, "vote": vote.vote}, [] if audit is None else audit
     normalized = copy.deepcopy(payload)
     changes = [] if audit is None else audit
     aliases = {}
