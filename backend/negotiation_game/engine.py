@@ -5,6 +5,7 @@ import asyncio
 from contextlib import nullcontext
 import copy
 import json
+import logging
 import random
 import zlib
 from typing import Any, Literal
@@ -29,6 +30,7 @@ from .report import (
 DEFAULT_PROJECT_COST = 270_000_000.0  # 270 млн руб. по умолчанию
 DEFAULT_VOTING_TEMPERATURE = 0.1
 CONTENT_FILTER_REASONS = {"blacklist", "content_filter"}
+logger = logging.getLogger(__name__)
 
 
 def _content_filter_reason(result: Any) -> str | None:
@@ -649,6 +651,7 @@ class NegotiationEngine:
             if isinstance(exc, TimeoutError) and not detail:
                 detail = "Истёк общий лимит времени игры"
             error = f"{type(exc).__name__}: {detail}"
+            logger.exception("Переговоры прерваны: этап=%s, ход=%s, ошибка=%s", self.status, len(self._debug_calls), type(exc).__name__)
             self.status = "Игра прервана: " + type(exc).__name__
             text = "# Игра прервана\n\n" + error
             return {"status": "failed", "error": error, "report": text, "files": {},
