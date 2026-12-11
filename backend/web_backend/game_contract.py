@@ -22,7 +22,7 @@ Answer = StrictBool | StrictInt | StrictStr
 SetupMode = Literal["manual", "automatic"]
 Vote = Literal["for", "against", "abstain"]
 SPEECH_PHASES = {"positions", "negotiation", "amendments"}
-MAX_DIALOGUE_MESSAGES = max_dialogue_messages(game_settings()["max_rounds"])
+MAX_DIALOGUE_MESSAGES = max_dialogue_messages()
 CONDITIONAL_COMMITMENTS = {"tax_relief", "protest_moratorium"}
 LEVERS = _get_default_settings()["levers"]
 ROLE_LEVERS = {role["player_id"]: [lever for lever in LEVERS if is_owner(lever["owner"], role["player_name"])]
@@ -108,7 +108,6 @@ class Scenario(BaseModel):
     role_order: list[str]
     roles: list[Role]
     total_cost_rub: int
-    max_bargaining_turns: int
     max_dialogue_messages: int = MAX_DIALOGUE_MESSAGES
     questionnaires: dict[str, Questionnaire] = Field(
         default_factory=lambda: {key: Questionnaire.model_validate(value) for key, value in QUESTIONNAIRES.items()})
@@ -139,6 +138,7 @@ class Message(BaseModel):
     role_id: str
     phase: Phase
     content: str
+    changes: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     skipped: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
