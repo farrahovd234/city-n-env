@@ -34,8 +34,7 @@ DISCUSSION_OBJECTIONS_HEADING = "Замечания к твоему доклад
 DISCUSSION_OBJECTION_LINE = "- {speaker}: {speech}"
 VOTING_PROMPT = ("Голосуй по итоговому протоколу согласно своей стратегии. "
                  "Сопоставь итоговые условия и прогноз со своими приоритетами; в speech назови решающие причины голоса. "
-                 "Верни один PlayerTurn: speech и vote (for, against или abstain); "
-                 "обязательства и требования не меняй.")
+                 "Верни один PlayerTurn только с полями speech и vote (for, against или abstain).")
 VOTING_TURN_TEXT = "Голос {turn} из {total}; для принятия нужно {threshold} голосов."
 VOTING_FORECAST_HEADING = "Прогноз по протоколу:\n"
 
