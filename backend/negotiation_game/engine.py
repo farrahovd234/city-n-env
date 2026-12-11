@@ -16,20 +16,13 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from .schemas import (
     PlayerTurn, player_turn_tool_schema,
-    normalize_player_turn, player_turn_examples, public_speech,
+    normalize_player_turn, public_speech,
 )
-from PROMPT_CONFIG import (build_voting_messages, build_discussion_messages,
-                           DISCUSSION_VALIDATION_FEEDBACK)
+from prompt_builders import build_voting_messages, build_discussion_messages
+from PROMPT_CONFIG import DISCUSSION_VALIDATION_FEEDBACK
 from .rules import prepare_player_turn, is_owner, project_funding
 from .report import (
-    format_money,
-    render_profile,
-    render_player_levers,
-    render_other_levers,
-    render_state,
-    render_draft_treaty,
-    render_voter_checklist,
-    render_history,
+
     render_dialogue,
 )
 
@@ -353,7 +346,7 @@ class NegotiationEngine:
     async def _request_model(self, current: dict, phase: str, turn: int, messages: list, call: dict):
         timeout = float(getattr(self, "request_timeout_seconds", 60))
         call["attempt"] = 1
-        self.status = f"{phase}: {current['name']}, ??? {turn}"
+        self.status = f"{phase}: {current['name']}, ход {turn}"
         self._save_progress()
         try:
             async with asyncio.timeout(timeout):
