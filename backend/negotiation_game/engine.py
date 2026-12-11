@@ -17,8 +17,9 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from .schemas import (
     PlayerTurn, player_turn_tool_schema,
     normalize_player_turn, player_turn_examples, public_speech,
-    repeats_history_mosaic, repeats_position, strip_custom_instruction,
 )
+from PROMPT_CONFIG import (build_voting_messages, build_discussion_messages,
+                           DISCUSSION_VALIDATION_FEEDBACK)
 from .rules import prepare_player_turn, is_owner, project_funding
 from .report import (
     format_money,
@@ -35,10 +36,6 @@ from .report import (
 DEFAULT_PROJECT_COST = 270_000_000.0  # 270 млн руб. по умолчанию
 DEFAULT_VOTING_TEMPERATURE = 0.1
 CONTENT_FILTER_REASONS = {"blacklist", "content_filter"}
-
-
-class _RepetitionError(ValueError):
-    """Реплика повторяет чужую или собственную прошлую позицию."""
 
 
 def _content_filter_reason(result: Any) -> str | None:
@@ -294,232 +291,57 @@ class NegotiationEngine:
         structured = llm.with_structured_output(
             player_turn_tool_schema(state["player_ids"], voting, contract_levers, current["name"]),
             method="function_calling", include_raw=True)
-        owned_ids = [lever["id"] for lever in contract_levers if lever["owner"] == current["name"]]
-        owner_ids = {name: player_id for player_id, name in state["player_ids"].items()}
-        demand_owners = {lever["id"]: owner_ids[lever["owner"]] for lever in contract_levers
-                         if lever["owner"] in owner_ids and lever["owner"] != current["name"]}
-        ownership = ("\nown_conditions: только " + json.dumps(owned_ids, ensure_ascii=False)
-                     + ". condition_demands: точный адресат для каждого условия "
-                     + json.dumps(demand_owners, ensure_ascii=False) + ".\n")
-
-        live_speeches = [
-            (row["speaker"], row["command"])
-            for row in getattr(self, "_live_history", [])
-            if row["command"] and row["action"].get("status") != "position_preserved"
-        ]
-        other_speeches = [text for speaker, text in live_speeches if speaker != current["name"]]
-        own_speeches = [text for speaker, text in live_speeches if speaker == current["name"]]
-
-        async def preserve_position(*, allow_llm_fallback: bool) -> tuple[PlayerTurn, dict]:
-            if voting:
-                speech = "Воздерживаюсь от голосования по текущему проекту протокола."
-            else:
-                speech = None
-                if allow_llm_fallback:
-                    speech = await self._llm_fallback_speech(
-                        {**current, "llm": llm}, phase, turn, state, history or getattr(self, "_live_history", []),
-                        other_speeches, own_speeches,
-                    )
-                if not speech:
-                    speech = self._reserve_speech(current, state)
-            answer = PlayerTurn(speech=speech, vote="abstain" if voting else None,
-                                own_contribution_millions=None, own_levers={}, demands=[],
-                                responses=[], withdrawn_demands=[], addressed_to=None)
-            _, action = prepare_player_turn(answer, current["name"], state, levers_config, total_cost, voting=voting)
-            action["status"] = "position_preserved"
-            return answer, action
-
-        base_prompt, has_custom = strip_custom_instruction(current["prompt"])
-        build_messages = messages if callable(messages) else (lambda _role_prompt: list(messages))
-        request = build_messages(current["prompt"])
+        request = list(messages)
         wrapped = {**current, "llm": structured}
-        had_content_filter = False
-        for attempt in range(2):
-            try:
-                result = await self._invoke_model(wrapped, phase, turn, request)
-            except Exception as exc:
-                if not _is_content_filter_error(exc):
-                    raise
-                filter_reason = "content_filter"
-            else:
-                filter_reason = _content_filter_reason(result)
-            if filter_reason is not None:
-                had_content_filter = True
-                self._debug_calls[-1]["content_filter"] = filter_reason
-                if attempt == 0 and has_custom:
-                    request = build_messages(base_prompt)
-                    continue
-                return await preserve_position(allow_llm_fallback=False)
-            arguments = None
-            try:
-                arguments = self._player_turn_arguments(result)
-                self._debug_calls[-1].update(raw_arguments=copy.deepcopy(arguments), normalization=[])
-                normalized, changes = normalize_player_turn(
-                    arguments, state["player_ids"], self._debug_calls[-1]["normalization"], levers_config)
-                if isinstance(normalized.get("speech"), str):
-                    normalized["speech"] = public_speech(normalized["speech"], current["name"])
-                self._debug_calls[-1].update(normalized_arguments=copy.deepcopy(normalized), normalization=changes)
-                answer = PlayerTurn.model_validate(normalized)
-                if turn_kind in {"statement", "objection", "reply"}:
-                    self._validate_discussion_turn(answer, turn_kind)
-                if not voting:
-                    reason = self._repetition_reason(answer.speech, other_speeches, own_speeches)
-                    if reason is not None:
-                        raise _RepetitionError(reason)
-                candidate, action = prepare_player_turn(
-                    answer, current["name"], state, levers_config, total_cost, voting)
-            except (ValidationError, ValueError, OutputParserException) as exc:
-                self._debug_calls[-1]["validation_error"] = str(exc)
-                errors = (exc.errors(include_url=False, include_context=False, include_input=False)
-                          if isinstance(exc, ValidationError) else [{"loc": [], "msg": str(exc)}])
-                self._debug_calls[-1]["validation_errors"] = errors
-                if attempt == 0:
-                    repair = arguments
-                    if not voting and isinstance(arguments, dict):
-                        repair = {key: value for key, value in arguments.items() if key != "speech"}
-                    if voting:
-                        repair_note = (
-                            "\nНа голосовании меняются только speech и vote (for, against или abstain); "
-                            "own_contribution={action:unchanged, amount_millions:0}, addressed_to=everyone, "
-                            "все списки пустые.\n"
-                        )
-                    else:
-                        repair_note = (
-                            "\nДопустимые player_id: " + json.dumps(list(state["player_ids"]), ensure_ascii=False)
-                            + "\nДля обращения ко всем используй addressed_to=everyone. Не угадывай ID. "
-                            "Не меняй смысл своей позиции ради валидации. Денежные требования запиши "
-                            "в pledge_demands, требования условий — в condition_demands. "
-                            "value_json — значение строкой: true, false, 36, 70%, holding. "
-                            "Только точные значения из ограничений условия. "
-                            "Собственные условия запиши в own_conditions, требования — точному владельцу из карты ниже. "
-                            "counter_to для нового требования — пустая строка. "
-                            "При сомнении в корректности действия оставь списки пустыми и изложи публичную позицию. "
-                            + ownership + "Вне голосования vote=none.\n"
-                        )
-                        if turn_kind in {"statement", "objection", "reply"}:
-                            repair_note = (
-                                "\nЭто совещание: списки требований, ответов и отзывов должны быть пустыми. "
-                                "В замечании own_contribution=unchanged и own_conditions пусты. "
-                                "В докладе и ответе меняй только собственные обязательства.\n"
-                            )
-                        if isinstance(exc, _RepetitionError):
-                            repair_note += (
-                                "Напиши принципиально новую speech другими словами: отреагируй на последнюю реплику "
-                                "собеседников, уточни компромисс или задай прямой вопрос конкретной стороне.\n"
-                            )
-                        elif "превышает допустимый потолок" in str(exc):
-                            repair_note += (
-                                "В этом же ходе укажи own_contribution.action=set и amount_millions не выше "
-                                "доступного потолка с учётом стоимости включаемых условий.\n"
-                            )
-                        elif "accept требует явно указать" in str(exc):
-                            repair_note += (
-                                "При response.decision=accept обязательно продублируй согласованный взнос в "
-                                "own_contribution или условие в own_conditions.\n"
-                            )
-                    request.append(HumanMessage(content=(
-                        "Ответ не применён. Исправь весь PlayerTurn и верни один вызов функции.\n"
-                        "Исходные аргументы JSON: " + json.dumps(repair, ensure_ascii=False)
-                        + "\nОшибки по полям: " + json.dumps(errors, ensure_ascii=False)
-                        + repair_note
-                         + player_turn_examples(state["player_ids"], contract_levers, voting, current["name"],
-                                                discussion=turn_kind is not None))))
-                    continue
-                if not voting or had_content_filter:
-                    return await preserve_position(allow_llm_fallback=not had_content_filter)
-                return None, {"type": "VOTE", "vote": None, "status": "invalid_response", "applied": [],
-                              "message": "Ход пропущен: корректный ответ не получен.",
-                              "comment": "Корректный голос не получен.", "target": None}
-            state.clear()
-            state.update(candidate)
-            return answer, action
+        result = await self._invoke_model(wrapped, phase, turn, request)
+        filter_reason = _content_filter_reason(result)
+        if filter_reason is not None:
+            self._debug_calls[-1]["content_filter"] = filter_reason
+            raise ValueError(f"Модель отклонила ход: {filter_reason}")
+        try:
+            arguments = self._player_turn_arguments(result)
+            self._debug_calls[-1].update(raw_arguments=copy.deepcopy(arguments), normalization=[])
+            normalized, changes = normalize_player_turn(
+                arguments, state["player_ids"], self._debug_calls[-1]["normalization"], levers_config)
+            if isinstance(normalized.get("speech"), str):
+                normalized["speech"] = public_speech(normalized["speech"], current["name"])
+            self._debug_calls[-1].update(normalized_arguments=copy.deepcopy(normalized), normalization=changes)
+            answer = PlayerTurn.model_validate(normalized)
+            if turn_kind in {"statement", "objection", "reply"}:
+                self._validate_discussion_turn(answer, turn_kind)
+            candidate, action = prepare_player_turn(
+                answer, current["name"], state, levers_config, total_cost, voting)
+        except (ValidationError, ValueError, OutputParserException) as exc:
+            self._debug_calls[-1]["validation_error"] = str(exc)
+            self._debug_calls[-1]["validation_errors"] = (
+                exc.errors(include_url=False, include_context=False, include_input=False)
+                if isinstance(exc, ValidationError) else [{"loc": [], "msg": str(exc)}])
+            raise ValueError(f"Некорректный ответ модели для {current['name']} ({phase}, ход {turn}): {exc}") from exc
+        state.clear()
+        state.update(candidate)
+        return answer, action
+
+    async def _listener_turn(self, current: dict, turn: int, messages: list) -> tuple[str, dict]:
+        """A listener speaks as plain text and cannot call PlayerTurn."""
+        session = getattr(self, "session", None)
+        if session is not None:
+            await session.begin_turn(current["profile"]["id"], turn)
+        result = await self._invoke_model(current, "Замечание", turn, messages)
+        filter_reason = _content_filter_reason(result)
+        if filter_reason is not None:
+            self._debug_calls[-1]["content_filter"] = filter_reason
+            raise ValueError(f"Модель отклонила замечание: {filter_reason}")
+        speech = public_speech(getattr(result, "content", ""), current["name"])
+        if not speech:
+            raise ValueError(f"Пустое замечание роли {current['name']}")
+        return speech, {"type": "OBJECTION", "status": "spoken", "applied": [], "target": None}
 
     @staticmethod
     def _validate_discussion_turn(answer: PlayerTurn, kind: str) -> None:
         if answer.demands or answer.responses or answer.withdrawn_demands:
-            raise ValueError("В этом совещании формальные требования не создаются")
+            raise ValueError(DISCUSSION_VALIDATION_FEEDBACK["formal_demands"])
         if kind == "objection" and (answer.own_contribution_millions is not None or answer.own_levers):
-            raise ValueError("Замечание не меняет протокол")
-
-    @staticmethod
-    def _repetition_reason(speech: str, other_speeches: list[str], own_speeches: list[str]) -> str | None:
-        if any(repeats_position(speech, text) for text in other_speeches):
-            return "speech повторяет чужую позицию или фразу. Напиши собственную реакцию от своей роли."
-        if any(repeats_position(speech, text, same_speaker=True) for text in own_speeches):
-            return "speech пересказывает или повторяет твою прошлую реплику. Сформулируй новый аргумент, поправку или вопрос."
-        if repeats_history_mosaic(speech, [*other_speeches, *own_speeches]):
-            return "speech собрана из уже прозвучавших фрагментов. Ответь живой новой формулировкой по текущему раскладу."
-        return None
-
-    async def _llm_fallback_speech(
-        self,
-        current: dict,
-        phase: str,
-        turn: int,
-        state: dict,
-        history: list[dict],
-        other_speeches: list[str],
-        own_speeches: list[str],
-    ) -> str | None:
-        """Генерирует живую реплику без tool-вызова, если обе попытки PlayerTurn не прошли валидацию."""
-        speaker = current["name"]
-        recent = render_history(history[-4:]) if history else "(начало переговоров)"
-        incoming = [
-            f"- {d['from']}: {d.get('title', 'Взнос')} ({format_money(d['value']) if d.get('demand_type') == 'pledge' else d.get('value')})"
-            for d in state.get("demands", [])
-            if d.get("target") == speaker and d.get("status") == "pending" and not d.get("withdrawn")
-        ]
-        demands_hint = ("\nОткрытые требования к твоей стороне:\n" + "\n".join(incoming)) if incoming else ""
-        prompt = [
-            SystemMessage(content=(
-                f"Ты представляешь сторону «{speaker}» на переговорах города N.\n"
-                f"Ответь живой короткой репликой по-русски (2–3 предложения) от первого лица по сути последних слов участников. "
-                "Не повторяй свои прежние формулировки, не выводи технические ID и не придумывай уже принятые решения."
-            )),
-            HumanMessage(content=f"Твоя стратегия:\n{current['prompt']}\n\nПоследние реплики:\n{recent}{demands_hint}"),
-        ]
-        try:
-            async with asyncio.timeout(min(12.0, float(getattr(self, "request_timeout_seconds", 60)))):
-                response = await self._invoke_model(current, f"{phase} (реплика)", turn, prompt)
-        except Exception as exc:
-            if _is_content_filter_error(exc):
-                return None
-            return None
-        if _content_filter_reason(response) is not None:
-            return None
-        content = getattr(response, "content", None)
-        if not isinstance(content, str) or not content.strip():
-            return None
-        speech = public_speech(content, speaker)
-        if not speech:
-            return None
-        used = {row["command"] for row in getattr(self, "_live_history", []) if row["command"]}
-        if speech in used or self._repetition_reason(speech, other_speeches, own_speeches) is not None:
-            return None
-        return speech
-
-    def _reserve_speech(self, current: dict, state: dict | None = None) -> str:
-        used = {row["command"] for row in self._live_history}
-        if state:
-            speaker = current["name"]
-            for demand in state.get("demands", []):
-                if demand.get("target") == speaker and demand.get("status") == "pending":
-                    subj = (format_money(demand["value"]) if demand.get("demand_type") == "pledge"
-                            else str(demand.get("title") or demand.get("lever_id")))
-                    candidate = (
-                        f"{demand['from']}, уточните условия по вашему требованию ({subj}), "
-                        "чтобы мы могли согласовать итоговый пакет."
-                    )
-                    if candidate not in used:
-                        return candidate
-        question = CLARIFICATION_BY_ROLE.get(current["profile"]["id"])
-        if question and question not in used:
-            return question
-        for row in reversed(self._live_history):
-            follow_up = f"Какие поправки можем обсудить после реплики №{row['turn']}?"
-            if row["command"] and follow_up not in used:
-                return follow_up
-        return "Что нам осталось согласовать перед голосованием?"
+            raise ValueError(DISCUSSION_VALIDATION_FEEDBACK["objection_changes_protocol"])
 
     async def _invoke_model(self, current: dict, phase: str, turn: int, messages: list):
         call = {
@@ -534,86 +356,23 @@ class NegotiationEngine:
             return await self._request_model(current, phase, turn, messages, call)
 
     async def _request_model(self, current: dict, phase: str, turn: int, messages: list, call: dict):
-        max_attempts = int(getattr(self, "request_attempts", 2))
         timeout = float(getattr(self, "request_timeout_seconds", 60))
-        for attempt in range(1, max_attempts + 1):
-            call["attempt"] = attempt
-            self.status = f"{phase}: {current['name']}, ход {turn}, попытка {attempt}"
-            self._save_progress()
-            try:
-                async with asyncio.timeout(timeout):
-                    response = await current["llm"].ainvoke(messages)
-                raw = response.get("raw") if isinstance(response, dict) else response
-                content = raw.model_dump(mode="json") if isinstance(raw, BaseModel) else getattr(raw, "content", raw)
-                call["response"] = content if isinstance(content, str) else str(content)
-                # Пауза между запросами для предотвращения превышения burst-лимитов API (GigaChat / OpenAI)
-                await asyncio.sleep(1.0)
-                return response
-            except asyncio.CancelledError:
-                call["status"] = "cancelled"
-                raise
-            except Exception as exc:
-                err_str = str(exc).lower()
-                err_name = type(exc).__name__
-
-                # Определяем ошибки rate limit (429) или временные сбои шлюза / сети
-                is_rate_limit = (
-                    "429" in err_str
-                    or "rate limit" in err_str
-                    or "ratelimit" in err_name.lower()
-                    or "too many requests" in err_str
-                )
-                status_code = getattr(exc, "status_code", None)
-                is_transient = not _is_content_filter_error(exc) and (
-                    isinstance(exc, (TimeoutError, ConnectionError)) or is_rate_limit or status_code in {500, 502, 503, 504} or any(
-                        sig in err_str
-                        for sig in [
-                            "500", "502", "503", "504",
-                            "timeout", "timed out", "connection",
-                            "remote disconnected", "server disconnected", "overloaded"
-                        ]
-                    )
-                )
-
-                call["error"] = f"{err_name}: {exc}"
-                if attempt < max_attempts and is_transient:
-                    # Извлекаем retry-after если сервер вернул конкретное время ожидания
-                    retry_after = None
-                    resp_obj = getattr(exc, "response", None)
-                    if resp_obj is not None:
-                        hdrs = getattr(resp_obj, "headers", None)
-                        if hdrs:
-                            ra_hdr = hdrs.get("retry-after") or hdrs.get("Retry-After")
-                            if ra_hdr:
-                                try:
-                                    retry_after = float(ra_hdr)
-                                except (ValueError, TypeError):
-                                    pass
-
-                    if retry_after is not None and retry_after > 0:
-                        wait_time = min(retry_after, 10.0)
-                    else:
-                        wait_time = min(2.0 ** attempt + random.uniform(0, 0.5), 10.0)
-
-                    call.setdefault("retries", []).append({
-                        "attempt": attempt,
-                        "error": f"{err_name}: {exc}",
-                        "wait_time": round(wait_time, 2),
-                    })
-                    self._save_progress()
-                    await asyncio.sleep(wait_time)
-                else:
-                    if is_rate_limit:
-                        raise RuntimeError(
-                            f"Превышен лимит запросов к модели ({err_name}: 429 Rate Limit) для игрока '{current['name']}'. "
-                            f"Было выполнено {attempt} попыток с паузами. Проверьте ограничения перед повторным запуском "
-                            f"или проверьте квоту/баланс токенов в личном кабинете GigaChat."
-                        ) from exc
-                    if isinstance(exc, TimeoutError):
-                        raise TimeoutError(
-                            f"Модель {current['name']} не ответила за {timeout:g} секунд"
-                        ) from exc
-                    raise
+        call["attempt"] = 1
+        self.status = f"{phase}: {current['name']}, ??? {turn}"
+        self._save_progress()
+        try:
+            async with asyncio.timeout(timeout):
+                response = await current["llm"].ainvoke(messages)
+            raw = response.get("raw") if isinstance(response, dict) else response
+            content = raw.model_dump(mode="json") if isinstance(raw, BaseModel) else getattr(raw, "content", raw)
+            call["response"] = content if isinstance(content, str) else str(content)
+            return response
+        except asyncio.CancelledError:
+            call["status"] = "cancelled"
+            raise
+        except Exception as exc:
+            call["error"] = f"{type(exc).__name__}: {exc}"
+            raise
 
     def _save_progress(self):
         session = getattr(self, "session", None)
@@ -729,99 +488,6 @@ class NegotiationEngine:
 
     # ЕДИНАЯ СБОРКА ПРОМПТА ХОДА
 
-    def _build_turn_messages(
-        self,
-        *,
-        phase_key: Literal["positions", "negotiation", "voting"],
-        current: dict,
-        state: dict,
-        history: list[dict],
-        levers_config: list[dict],
-        total_cost: float,
-        turn_in_phase: int,
-        phase_total: int,
-        rag_context: str = "",
-        majority_threshold: int | None = None,
-        forecast_context: str = "",
-        role_prompt: str | None = None,
-        turn_kind: str | None = None,
-        chair: str | None = None,
-        objections: list[dict] | None = None,
-    ) -> list:
-        """Build one role-specific request for a discussion turn or the final vote."""
-        speaker = current["name"]
-        voting = phase_key == "voting"
-        rules = str(getattr(self, "rules_prompt", "") or "").strip()
-        active_prompt = current["prompt"] if role_prompt is None else role_prompt
-        system = [f"Ты представляешь сторону «{speaker}».\nРОЛЬ И СТРАТЕГИЯ:\n{active_prompt}"]
-        if rules:
-            system.append("РЕГЛАМЕНТ ЗАСЕДАНИЯ:\n" + rules)
-        user = [f"Сторона: {speaker}\nУчастники: {', '.join(state['players'])}"]
-
-        if voting:
-            voters = len(state["players"])
-            threshold = majority_threshold if majority_threshold is not None else voters // 2 + 1
-            system.append(
-                "Голосуй по итоговому протоколу согласно своей стратегии и чек-листу. "
-                "Верни один PlayerTurn: speech и vote (for, against или abstain); "
-                "обязательства и требования не меняй. "
-                + player_turn_examples(state["player_ids"], levers_config, True, speaker)
-            )
-            user.extend([
-                f"=== ГОЛОСОВАНИЕ: голос {turn_in_phase} из {phase_total} ===",
-                f"Для принятия нужно {threshold} голосов из {voters}.",
-                render_draft_treaty(state, levers_config, total_cost),
-                render_voter_checklist(speaker, current["profile"], state, levers_config, total_cost),
-            ])
-            if forecast_context:
-                user.append("Прогноз по протоколу:\n" + forecast_context)
-        else:
-            if turn_kind == "statement":
-                task = "Представь свою позицию и явно назови собственные обязательства."
-                banner = f"=== ДОКЛАД {turn_in_phase} ИЗ {phase_total}: {speaker} ==="
-            elif turn_kind == "objection":
-                task = (
-                    f"Докладчик — {chair}. Назови конкретное противоречие между его позицией, "
-                    "интересами твоей роли или уже прозвучавшими решениями. "
-                    "Это замечание: не меняй собственные обязательства и не создавай формальных требований."
-                )
-                banner = f"=== ЗАМЕЧАНИЕ К ДОКЛАДУ: {chair} ==="
-            elif turn_kind == "reply":
-                task = (
-                    "Дай один сводный ответ. Назови каждого автора и ответь на каждое его противоречие. "
-                    "Явно скажи, какие замечания принимаешь, какие отклоняешь и почему; "
-                    "если меняешь собственные обязательства, объяви это в речи."
-                )
-                banner = f"=== ОТВЕТ ДОКЛАДЧИКА: {speaker} ==="
-            else:
-                raise ValueError(f"Неизвестный вид хода: {turn_kind!r}")
-            system.extend([
-                task,
-                "Говори от первого лица, следуй своей стратегии, отвечай по существу и не повторяй прошлые реплики. "
-                "Свой взнос и условия меняй только в докладе или ответе; чужие обязательства не присваивай.",
-                "Верни один PlayerTurn: speech — публичная реплика; vote=none. "
-                "Списки pledge_demands, condition_demands, responses и withdrawn_demands пусты. "
-                "В замечании own_contribution=unchanged и own_conditions пусты. "
-                + player_turn_examples(state["player_ids"], levers_config, False, speaker, discussion=True),
-            ])
-            initial = self._debug_initial_state or state
-            user.extend([
-                banner,
-                f"ЭКОНОМИЧЕСКИЙ ПРОФИЛЬ:\n{render_profile(current['profile'], initial, speaker)}",
-                render_player_levers(speaker, levers_config, initial.get("levers", {})),
-            ])
-            other = render_other_levers(speaker, levers_config, initial.get("levers", {}), state["player_ids"])
-            if other:
-                user.append(other)
-            user.append(render_state(initial, levers_config, total_cost))
-            if turn_kind == "reply":
-                user.append("ЗАМЕЧАНИЯ К ТВОЕМУ ДОКЛАДУ:\n" + "\n".join(
-                    f"- {item['speaker']}: {item['command']}" for item in objections or []))
-            if history:
-                user.append("ИСТОРИЯ СОВЕЩАНИЯ:\n" + render_history(history))
-        if rag_context:
-            user.append("СПРАВОЧНЫЕ ФАКТЫ РОЛИ И СЦЕНАРИЯ:\n" + rag_context)
-        return [SystemMessage(content="\n\n".join(system)), HumanMessage(content="\n\n".join(user))]
     def _init_session(self) -> tuple[list[dict], list[str], dict, dict]:
         player_data = self.players
         if not player_data:
@@ -931,25 +597,22 @@ class NegotiationEngine:
                     await session.begin_phase("positions" if kind == "statement" else "negotiation")
                 turn_counter += 1
                 speaker = current["name"]
-                rag_context = await self._rag_context(
-                    speaker, current["profile"], history, 1 if kind == "statement" else 2)
-                build_messages = lambda role_prompt, speaker_kind=kind, current_player=current, rag=rag_context: self._build_turn_messages(
-                    phase_key="positions" if speaker_kind == "statement" else "negotiation",
-                    current=current_player, state=state, history=history,
-                    levers_config=levers_config, total_cost=total_cost,
-                    turn_in_phase=chair_idx + 1, phase_total=len(players),
-                    rag_context=rag, role_prompt=role_prompt, turn_kind=speaker_kind,
-                    chair=chair["name"], objections=objections,
-                )
-                answer, action = await self._structured_turn(
-                    current, "Доклад" if kind == "statement" else "Замечание" if kind == "objection" else "Ответ",
-                    turn_counter, build_messages, state, levers_config, total_cost,
-                    history=history, turn_kind=kind,
-                )
+                messages = build_discussion_messages(
+                    current=current, history=history, kind=kind,
+                    chair=chair["name"], objections=objections)
+                if kind == "objection":
+                    speech, action = await self._listener_turn(current, turn_counter, messages)
+                    answer = None
+                else:
+                    answer, action = await self._structured_turn(
+                        current, "Доклад" if kind == "statement" else "Ответ",
+                        turn_counter, messages, state, levers_config, total_cost,
+                        history=history, turn_kind=kind)
+                    speech = answer.speech
                 entry = {
                     "turn": turn_counter, "phase": 1 if kind == "statement" else 2,
                     "speaker": speaker, "target": chair["name"] if kind == "objection" else action.get("target"),
-                    "command": answer.speech if answer is not None else "",
+                    "command": speech,
                     "structured_response": answer.model_dump() if answer is not None else None,
                     "action": action, "state": copy.deepcopy(state),
                 }
@@ -974,22 +637,10 @@ class NegotiationEngine:
             speaker = current["name"]
 
             forecast_text = session.forecast_context() if session is not None else ""
-            rag_context = ("" if session is not None
-                           else await self._rag_context(speaker, current["profile"], history, 3, retrieve=False))
-            build_messages = lambda rp, idx=p_idx: self._build_turn_messages(
-                phase_key="voting",
-                current=current,
-                state=state,
-                history=history,
-                levers_config=levers_config,
-                total_cost=total_cost,
-                turn_in_phase=idx + 1,
-                phase_total=num_players,
-                rag_context=rag_context,
-                majority_threshold=majority_threshold,
-                forecast_context=forecast_text,
-                role_prompt=rp,
-            )
+            messages = build_voting_messages(
+                current=current, state=state, levers_config=levers_config,
+                total_cost=total_cost, turn_number=p_idx + 1, total_voters=num_players,
+                majority_threshold=majority_threshold, forecast_context=forecast_text)
 
             forced_against = None
             if session is not None:
@@ -997,7 +648,7 @@ class NegotiationEngine:
                 if objections:
                     forced_against = "Голосую против. В проекте " + ", ".join(objections) + "."
             answer, action = await self._structured_turn(
-                current, "Голосование", turn_counter, build_messages,
+                current, "Голосование", turn_counter, messages,
                 state, levers_config, total_cost, voting=True, forced_against=forced_against,
             )
             command = answer.speech if answer is not None else ""
@@ -1080,9 +731,8 @@ class NegotiationEngine:
         try:
             request_timeout = float(getattr(self, "request_timeout_seconds", 60))
             game_timeout = float(getattr(self, "game_timeout_seconds", 900))
-            attempts = int(getattr(self, "request_attempts", 2))
-            if not 0 < request_timeout <= 3600 or not 0 < game_timeout <= 86400 or not 1 <= attempts <= 3:
-                raise ValueError("Лимит запроса: 1–3600 секунд; игры: 1–86400 секунд; попыток: 1–3")
+            if not 0 < request_timeout <= 3600 or not 0 < game_timeout <= 86400:
+                raise ValueError("Лимит запроса: 1–3600 секунд; игры: 1–86400 секунд")
             players, names, state, settings_data = self._init_session()
             self._debug_initial_state = copy.deepcopy(state)
             rules = str(getattr(self, "rules_prompt", "") or "").strip()
