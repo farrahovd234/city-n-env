@@ -9,6 +9,7 @@ from pathlib import Path
 import zlib
 
 from negotiation_game.engine import search_enabled
+from PROMPT_CONFIG import ROLE_PROMPTS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,7 +62,7 @@ def game_profiles(strategies, model_factory) -> list[dict]:
     profiles = []
     for role in ROLES:
         role_id, name = role["player_id"], role["player_name"]
-        prompt = strategies.get(role_id, role["prompt"]).strip()
+        prompt = strategies.get(role_id, ROLE_PROMPTS[role_id]).strip()
         context = role["personal_context"].strip()
         if not context:
             context = prompt or f"Вы представляете {name} в переговорах."
