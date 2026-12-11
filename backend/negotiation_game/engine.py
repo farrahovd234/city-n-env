@@ -292,7 +292,8 @@ class NegotiationEngine:
             arguments = self._player_turn_arguments(result)
             self._debug_calls[-1].update(raw_arguments=copy.deepcopy(arguments), normalization=[])
             normalized, changes = normalize_player_turn(
-                arguments, state["player_ids"], self._debug_calls[-1]["normalization"], levers_config)
+                arguments, state["player_ids"], self._debug_calls[-1]["normalization"], levers_config,
+                voting=voting)
             if isinstance(normalized.get("speech"), str):
                 normalized["speech"] = public_speech(normalized["speech"], current["name"])
             self._debug_calls[-1].update(normalized_arguments=copy.deepcopy(normalized), normalization=changes)
@@ -492,7 +493,8 @@ class NegotiationEngine:
                 speaker = current["name"]
                 messages = build_discussion_messages(
                     current=current, history=history, kind=kind,
-                    chair=chair["name"], objections=objections)
+                    chair=chair["name"], state=state, levers_config=levers_config,
+                    total_cost=total_cost, objections=objections)
                 if kind == "objection":
                     speech, action = await self._listener_turn(current, turn_counter, messages)
                     answer = None
