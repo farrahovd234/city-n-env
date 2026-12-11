@@ -199,6 +199,7 @@ class Projection(BaseModel):
 class RoleVote(BaseModel):
     role_id: str
     vote: Vote
+    comment: str = ""
 
 
 class VoteSummary(BaseModel):
@@ -324,7 +325,8 @@ def make_protocol(state: dict, levers: list[dict]) -> dict:
 
 
 def votes(raw: dict) -> dict:
-    rows = [{"role_id": ROLE_BY_NAME[row["player"]], "vote": VOTES[row["vote"]]}
+    rows = [{"role_id": ROLE_BY_NAME[row["player"]], "vote": VOTES[row["vote"]],
+             "comment": row.get("comment", "")}
             for row in raw["voting_summary"]["records"]]
     return {**{value: sum(row["vote"] == value for row in rows) for value in ("for", "against", "abstain")},
             "votes": rows}
