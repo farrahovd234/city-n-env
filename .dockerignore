@@ -1,6 +1,8 @@
 **
 !backend/pyproject.toml
 !backend/uv.lock
+!backend/PROMPT_CONFIG.py
+!backend/prompt_builders.py
 !backend/full_embeddings.jsonl
 !backend/consequences_model/*.py
 !backend/negotiation_game/*.py
