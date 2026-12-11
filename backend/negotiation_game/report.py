@@ -80,12 +80,12 @@ def render_player_levers(speaker: str, levers_config: list[dict], current_levers
 
 
 def render_other_levers(speaker: str, levers_config: list[dict], current_levers: dict, player_ids: dict[str, str]) -> str:
-    """Отображает чужие рычаги с точным владельцем (имя и player_id для condition_demands)."""
+    """Отображает чужие условия с точным владельцем."""
     others = [lev for lev in levers_config if not is_owner(lev["owner"], speaker)]
     if not others:
         return ""
     id_by_name = {name: pid for pid, name in player_ids.items()}
-    lines = ["ЧУЖИЕ УСЛОВИЯ (меняет только владелец — запрашивай через condition_demands):"]
+    lines = ["ЧУЖИЕ УСЛОВИЯ (меняет только владелец):"]
     for lev in others:
         curr_val = current_levers.get(lev["id"], lev.get("default"))
         owner_name = next((name for name in player_ids.values() if is_owner(lev["owner"], name)), lev["owner"])
@@ -147,20 +147,6 @@ def render_state(state: dict, levers_config: list[dict], total_cost: float) -> s
             unit = " мес." if lev.get("type") == "int" else ""
             lines.append(f"- [{val}{unit}] {lev['title']} (владелец: {owner}{cost_note})")
 
-    active_demands = [d for d in state.get("demands", []) if not d.get("withdrawn")]
-    if active_demands:
-        lines.append("\nТРЕБОВАНИЯ СТОРОН:")
-        for d in active_demands:
-            status_mark = "СОГЛАСОВАНО" if d.get("status") == "agreed" else "ОЖИДАЕТ"
-            d_id = f"[{d['id']}] " if d.get("id") else ""
-            if d.get("demand_type") == "pledge":
-                lines.append(f"- {d_id}[{status_mark}] {d['from']} -> {d['target']}: взнос {format_money(d['value'])}")
-            else:
-                v_str = "вкл" if d.get("value") is True else ("выкл" if d.get("value") is False else str(d.get("value")))
-                lines.append(f"- {d_id}[{status_mark}] {d['from']} -> {d['target']}: {d.get('title')} -> {v_str}")
-    else:
-        lines.append("\nТРЕБОВАНИЯ СТОРОН: активных требований нет.")
-
     return "\n".join(lines)
 
 
@@ -204,17 +190,6 @@ def render_draft_treaty(state: dict, levers_config: list[dict], total_cost: floa
         else:
             unit = " мес." if lev.get("type") == "int" else ""
             lines.append(f"- [УТВЕРЖДЕНО] {lev['title']}: {val}{unit} (владелец: {owner})")
-
-    pending_demands = [d for d in state.get("demands", []) if d.get("status") == "pending" and not d.get("withdrawn")]
-    if pending_demands:
-        lines.append("\n3. Несогласованные требования сторон:")
-        for d in pending_demands:
-            d_id = f"[{d['id']}] " if d.get("id") else ""
-            if d.get("demand_type") == "pledge":
-                lines.append(f"- {d_id}{d['from']} -> {d['target']}: взнос {format_money(d['value'])}")
-            else:
-                v_str = "вкл" if d.get("value") is True else ("выкл" if d.get("value") is False else str(d.get("value")))
-                lines.append(f"- {d_id}{d['from']} -> {d['target']}: {d.get('title')} ({v_str})")
 
     return "\n".join(lines)
 
@@ -260,18 +235,6 @@ def render_voter_checklist(speaker: str, profile: dict, state: dict, levers_conf
         else:
             val_str = f"ЗАФИКСИРОВАНО ({val})" if val else "НЕ ЗАДАНО"
         lines.append(f"   - {lev['title']}: {val_str}")
-
-    my_demands = [d for d in state.get("demands", []) if d.get("from") == speaker]
-    if my_demands:
-        lines.append("5. Статус твоих встречных требований к другим сторонам:")
-        for d in my_demands:
-            st_str = {"agreed": "СОГЛАСОВАНО", "withdrawn": "ОТОЗВАНО"}.get(d.get("status"), "НЕ СОГЛАСОВАНО")
-            if d.get("demand_type") == "pledge":
-                lines.append(f"   - Взнос {d['target']} ({format_money(d['value'])}): {st_str}")
-            else:
-                lines.append(f"   - {d.get('title')}: {st_str}")
-        if limit is None:
-            lines.append("   Если второстепенные пожелания не удовлетворены, но главные красные линии соблюдены — прояви готовность к компромиссу (ЗА или ВОЗДЕРЖАЛСЯ).")
 
     red_lines = ("сверь зафиксированные условия с анкетой и индивидуальной инструкцией"
                  if limit is not None else
