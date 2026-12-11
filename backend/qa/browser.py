@@ -93,13 +93,14 @@ class MockProviderState:
 
         role, voting = assert_player_turn_schema(body)
         self.turn += 1
+        objection = not voting and "ЗАМЕЧАНИЕ К ДОКЛАДУ" in body["messages"][-1]["content"]
         return player_turn_reply(
             role,
             speech=f"Реплика {role} на ходе {self.turn} по условиям протокола.",
             voting=voting,
             vote=self.votes[role],
-            contribution=self.pledges[role],
-            conditions=FULL_CONDITIONS.get(role, []),
+            contribution=None if objection else self.pledges[role],
+            conditions=[] if objection else FULL_CONDITIONS.get(role, []),
         )
 
 
@@ -308,6 +309,7 @@ async def check_draft_recovery_and_direct_start(context, provider_state):
     speech_roles = "nodes => nodes.map(node => node.dataset.roleId)"
     expected_roles = [msg["role_id"] for msg in messages]
     assert await speeches.evaluate_all(speech_roles) == expected_roles
+    assert await page.locator("#debate-feed .journal-round").count() == 10
 
     await page.reload()
     await expect(reveal).to_be_visible()
