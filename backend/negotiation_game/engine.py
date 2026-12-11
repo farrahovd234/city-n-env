@@ -328,8 +328,6 @@ class NegotiationEngine:
 
     @staticmethod
     def _validate_discussion_turn(answer: PlayerTurn, kind: str) -> None:
-        if answer.demands or answer.responses or answer.withdrawn_demands:
-            raise ValueError(DISCUSSION_VALIDATION_FEEDBACK["formal_demands"])
         if kind == "objection" and (answer.own_contribution_millions is not None or answer.own_levers):
             raise ValueError(DISCUSSION_VALIDATION_FEEDBACK["objection_changes_protocol"])
 
@@ -452,7 +450,6 @@ class NegotiationEngine:
 
         state = {
             "player_ids": names_by_id,
-            "next_demand_id": 1,
             "total_cost": total_cost,
             "players": {
                 p["name"]: {
@@ -467,7 +464,6 @@ class NegotiationEngine:
                 lev["id"]: lev.get("default")
                 for lev in levers_config
             },
-            "demands": [],
         }
         for role in getattr(self, "initial_roles", []):
             name = names_by_id[role["role_id"]]
@@ -475,8 +471,7 @@ class NegotiationEngine:
                 state["players"][name]["contribution_cap"] = role["contribution_cap_rub"]
             answer = PlayerTurn(speech="Начальные настройки", vote=None,
                                 own_contribution_millions=role["pledged_rub"] / 1_000_000,
-                                own_levers=role["conditions"], demands=[], responses=[],
-                                withdrawn_demands=[], addressed_to=None)
+                                own_levers=role["conditions"], addressed_to=None)
             state, _ = prepare_player_turn(answer, name, state, levers_config, total_cost)
 
         return players, names, state, settings_data
