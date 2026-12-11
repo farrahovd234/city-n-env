@@ -1204,13 +1204,22 @@
       container.hidden = !summary;
       container.replaceChildren();
       if (!summary) return;
-      container.append(element('h2', 'Голосование'));
+      container.append(element('h2', 'Мнения участников'));
       const statusLabel = status === 'accepted'
         ? 'Протокол принят'
         : status === 'rejected'
           ? 'Протокол не принят'
           : 'Итоги голосования';
-      container.append(element('p', statusLabel, 'vote-status'));
+      const votes = element('dl', null, 'vote-list');
+      for (const vote of summary.votes) {
+        const row = element('div');
+        row.dataset.roleId = vote.role_id;
+        row.append(element('dt', this.roleName(vote.role_id)), element('dd', voteLabels[vote.vote] || vote.vote, `vote-${vote.vote}`));
+        if (vote.comment) row.append(element('p', publicText(vote.comment), 'vote-comment'));
+        votes.append(row);
+      }
+      container.append(votes);
+      container.append(element('p', `ГОЛОСОВАНИЕ: ${statusLabel}`, 'vote-status'));
       const counts = element('dl', null, 'vote-totals');
       for (const [key, label] of [['for', 'За'], ['against', 'Против'], ['abstain', 'Воздерж.']]) {
         const total = element('div');
@@ -1218,14 +1227,6 @@
         counts.append(total);
       }
       container.append(counts);
-      const votes = element('dl', null, 'vote-list');
-      for (const vote of summary.votes) {
-        const row = element('div');
-        row.dataset.roleId = vote.role_id;
-        row.append(element('dt', this.roleName(vote.role_id)), element('dd', voteLabels[vote.vote] || vote.vote, `vote-${vote.vote}`));
-        votes.append(row);
-      }
-      container.append(votes);
     }
 
     renderResult() {
