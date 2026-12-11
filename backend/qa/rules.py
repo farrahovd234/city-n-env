@@ -196,7 +196,7 @@ async def _voting_checks():
     minority_evidence = _check_vote_result(minority_state, minority_votes, TOTAL_COST_KOPECKS)
     assert minority_evidence["protocol_status"] == "rejected", minority_evidence
 
-    # Forced against triggers strictly for a role whose own red line is violated, never for budget deficit.
+    # A red-line conflict no longer overrides the model's vote.
     red_line_answers = flexible_answers()
     red_line_answers[NGO]["open_sensors"] = False
     red_line_conditions = {**FULL_CONDITIONS, NGO: [{"lever_id": "open_sensors", "value_json": "false"}]}
@@ -205,8 +205,8 @@ async def _voting_checks():
         red_line_answers,
         _make_provider(ALL_FOR, pledges=DEFICIT_PLEDGES, conditions=red_line_conditions, on_vote=red_line_voters.append),
     )
-    assert red_line_voters == [ADMIN, HOLDING, REGION, NGO], red_line_voters
-    red_line_evidence = _check_vote_result(red_line_state, {**ALL_FOR, RESIDENTS: "against"}, 220 * MLN * 100)
+    assert red_line_voters == [ADMIN, HOLDING, REGION, RESIDENTS, NGO], red_line_voters
+    red_line_evidence = _check_vote_result(red_line_state, ALL_FOR, 220 * MLN * 100)
     assert red_line_evidence["protocol_status"] == "accepted", red_line_evidence
 
     # Verify all 8 consequences v4 outcomes are reachable through the HTTP API.
@@ -244,7 +244,7 @@ async def _voting_checks():
         },
         "deficit_with_abstain": deficit_evidence,
         "minority_with_abstain": minority_evidence,
-        "red_line_forced_against": {"llm_voters": red_line_voters, **red_line_evidence},
+        "red_line_model_vote": {"llm_voters": red_line_voters, **red_line_evidence},
     }, api_outcomes
 
 
