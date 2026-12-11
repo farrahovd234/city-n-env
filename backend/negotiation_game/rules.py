@@ -97,7 +97,7 @@ def prepare_player_turn(answer: PlayerTurn, speaker: str, state: dict,
             raise ValueError(f"Условие {lever_id} не принадлежит {owner}")
         expected = {"bool": bool, "int": int, "str": str}.get(lev["type"])
         if expected is None or type(value) is not expected:
-            raise ValueError(f"Неверный тип значения условия {lever_id}")
+            raise ValueError(f"Неверный тип значения условия {lever_id}: {value!r}; ожидается {lev['type']}")
         if "allowed" in lev and value not in lev["allowed"]:
             raise ValueError(f"Недопустимое значение условия {lever_id}")
         if expected is int and not lev.get("min_value", value) <= value <= lev.get("max_value", value):
