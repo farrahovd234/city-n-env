@@ -386,57 +386,28 @@ def render_dialogue(history, state, voting_summary, total_cost, levers_config):
     total_money, deficit = project_funding(state, total_cost)
 
     lines = [
-        "# 🏛️ ПРОТОКОЛ И СТЕНОГРАММА ОБЩЕСТВЕННЫХ СЛУШАНИЙ",
+        "# 🏛️ ПРОТОКОЛ И СТЕНОГРАММА СОВЕЩАНИЯ ПО ТЗ",
         "**Повестка:** Согласование комплексного плана реконструкции очистных сооружений и ликвидации экологического кризиса в городе N",
         f"**Состав участников:** {', '.join(state['players'].keys())}\n",
     ]
 
-    phase1_items = [h for h in history if h.get("phase") == 1]
-    phase2_items = [h for h in history if h.get("phase") == 2]
     phase3_items = [h for h in history if h.get("phase") == 3]
 
-    if phase1_items:
-        lines.append("## 📌 ЭТАП 1. Официальные вступительные заявления сторон\n")
-        for h in phase1_items:
-            t = h["turn"]
-            sp = h["speaker"]
-            act = h.get("action", {})
-            if act.get("status") == "invalid_response" or act.get("type") == "SKIPPED":
-                lines.append(f"**[{t}] {sp}:**\n\n> ⚠️ **Ход пропущен:** корректный ответ участника не получен.\n")
-                continue
-            msg = act.get("message", "")
-            app = act.get("applied", [])
-            badge = format_action_badge(app)
-            lines.append(f"**[{t}] {sp}:**{badge}\n  «{msg}»\n")
-
-    if phase2_items:
-        lines.append("\n---\n## 💬 ЭТАП 2. Переговоры, поправки и распределение обязательств\n")
-        has_announced_last_call = False
-        for h in phase2_items:
-            t = h["turn"]
-            sp = h["speaker"]
-            target = h.get("target")
-            is_lc = h.get("is_last_call", False)
-
-            if is_lc and not has_announced_last_call:
-                lines.append("### 🔔 Раунд поправок\n")
-                has_announced_last_call = True
-
-            if is_lc:
-                sp_label = f"**[{t}] {sp} (Поправки):**"
-            elif target:
-                sp_label = f"**[{t}] {sp} ➔ @{target}:**"
-            else:
-                sp_label = f"**[{t}] {sp}:**"
-
-            act = h.get("action", {})
-            if act.get("status") == "invalid_response" or act.get("type") == "SKIPPED":
-                lines.append(f"{sp_label}\n\n> ⚠️ **Ход пропущен:** корректный ответ участника не получен.\n")
-                continue
-            msg = act.get("message", "")
-            app = act.get("applied", [])
-            badge = format_action_badge(app)
-            lines.append(f"{sp_label}{badge}\n  «{msg}»\n")
+    for index, h in enumerate(item for item in history if item.get("phase") != 3):
+        if index % 6 == 0:
+            lines.append(f"\n---\n## Обсуждение {index // 6 + 1}: {h['speaker']}\n")
+        t, sp = h["turn"], h["speaker"]
+        target = h.get("target")
+        label = "Доклад" if index % 6 == 0 else "Ответ" if index % 6 == 5 else "Замечание"
+        sp_label = f"**[{t}] {sp} ({label})" + (f" ➔ @{target}" if target else "") + ":**"
+        act = h.get("action", {})
+        if act.get("status") == "invalid_response" or act.get("type") == "SKIPPED":
+            lines.append(f"{sp_label}\n\n> ⚠️ **Ход пропущен:** корректный ответ участника не получен.\n")
+            continue
+        msg = act.get("message", "")
+        app = act.get("applied", [])
+        badge = format_action_badge(app)
+        lines.append(f"{sp_label}{badge}\n  «{msg}»\n")
 
     treaty_doc = render_draft_treaty(state, levers_config, total_cost)
 
@@ -464,7 +435,7 @@ def render_dialogue(history, state, voting_summary, total_cost, levers_config):
     majority_threshold = voting_summary.get("majority_threshold", (quorum // 2) + 1)
     deficit = voting_summary.get("deficit", deficit)
     budget_closed = voting_summary.get("budget_closed", deficit <= 0)
-    lines.append("\n---\n## 📜 ИТОГОВЫЙ ПРОТОКОЛ ОБЩЕСТВЕННЫХ СЛУШАНИЙ ГОРОДА N\n")
+    lines.append("\n---\n## 📜 ИТОГОВЫЙ ПРОТОКОЛ СОВЕЩАНИЯ ГОРОДА N\n")
     if passed:
         verdict = "ЕДИНОГЛАСНО" if votes_for == quorum else "БОЛЬШИНСТВОМ ГОЛОСОВ"
         lines.append(f"🎉 **СТАТУС: ПРОТОКОЛ ПРИНЯТ {verdict}!**\n")
