@@ -24,7 +24,7 @@ from negotiation_game.rules import contribution_limit, is_owner
 from web_backend.__main__ import LOCAL_HOST, listening, start_proxy
 from web_backend.app import create_app
 from web_backend.questionnaires import vote_objections
-from web_backend.scenario import CONFIG, game_settings
+from web_backend.scenario import CONFIG
 
 
 FIXTURES = Path(__file__).with_name("live_cases.json")
@@ -76,12 +76,11 @@ def provider_config() -> ProviderConfig:
 
 def _expected_sequence(scenario: dict) -> list[tuple[str, str]]:
     roles = scenario["role_order"]
-    bargaining_turns = scenario["max_bargaining_turns"]
-    return (
-        [("positions", role) for role in roles]
-        + [("negotiation", roles[index % len(roles)]) for index in range(bargaining_turns)]
-        + [("amendments", role) for role in roles]
-    )
+    return [step for chair in roles for step in (
+        [("positions", chair)]
+        + [("negotiation", role) for role in roles if role != chair]
+        + [("negotiation", chair)]
+    )]
 
 
 def capture_engine(engine: NegotiationEngine, result: dict) -> dict:
@@ -241,18 +240,15 @@ async def play(client: httpx.AsyncClient, case: dict, defaults: dict, audit: dic
 
     messages = snapshot["messages"]
     roles = snapshot["scenario"]["role_order"]
-    max_bargaining = snapshot["scenario"]["max_bargaining_turns"]
     max_count = snapshot["scenario"]["max_dialogue_messages"]
-    min_count = len(roles) * 2 + min(max_bargaining, len(roles) * 2)
     unique_ids = len({msg["message_id"] for msg in messages})
-    if not (min_count <= len(messages) <= max_count) or unique_ids != len(messages):
-        violations.append(f"Ожидалось от {min_count} до {max_count} уникальных реплик, получено {len(messages)}")
+    if len(messages) != max_count or unique_ids != len(messages):
+        violations.append(f"Ожидалось {max_count} уникальных реплик, получено {len(messages)}")
     if any(msg.get("skipped") for msg in messages):
         violations.append("Есть пропущенные реплики")
-    if game_settings()["bargaining_order"] == "round_robin" and len(messages) == max_count:
-        expected_order = _expected_sequence(snapshot["scenario"])
-        if [(msg["phase"], msg["role_id"]) for msg in messages] != expected_order:
-            violations.append("Нарушена последовательность раундов и ролей")
+    expected_order = _expected_sequence(snapshot["scenario"])
+    if [(msg["phase"], msg["role_id"]) for msg in messages] != expected_order:
+        violations.append("Нарушена последовательность циклов и ролей")
 
     turns = audit.get("turns", [])
     if len(turns) != len(messages):
