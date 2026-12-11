@@ -1443,9 +1443,18 @@ input[type="checkbox"] {
   font-weight: 700;
 }
 
+.vote-list .vote-comment {
+  grid-column: 1 / -1;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .vote-status {
-  margin-top: 6px;
-  color: var(--muted);
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 2px solid var(--ink);
+  font-weight: 700;
   font-size: var(--text-body);
 }
 
