@@ -66,14 +66,15 @@ def _make_provider(
         role, voting = assert_player_turn_schema(body)
         if voting and on_vote is not None:
             on_vote(role)
-        amount = pledge_override if (pledge_override is not None and not voting) else pledges[role]
+        objection = not voting and "ЗАМЕЧАНИЕ К ДОКЛАДУ" in body["messages"][-1]["content"]
+        amount = None if objection else pledge_override if (pledge_override is not None and not voting) else pledges[role]
         return player_turn_reply(
             role,
             speech=f"Позиция стороны {role} на шаге {turn} по условиям протокола.",
             voting=voting,
             vote=votes[role],
             contribution=amount,
-            conditions=conditions.get(role, []),
+            conditions=[] if objection else conditions.get(role, []),
         )
 
     return provider
@@ -114,7 +115,7 @@ def _check_vote_result(state: dict, expected_votes: dict[str, str], expected_fun
     label = {"expected_votes": expected_votes, "expected_funding_kopecks": expected_funding_kopecks}
     assert state["status"] == "completed", (label, state["status"], state.get("error"))
     messages = state["messages"]
-    assert len(messages) == 20 and not any(message.get("skipped") for message in messages), (label, messages)
+    assert len(messages) == 30 and not any(message.get("skipped") for message in messages), (label, messages)
 
     items = {item["item_id"]: item for item in state["protocol"]["items"]}
     funding = sum(_kopecks(row["amount_rub"]) for row in items["project_funding"]["funding"])
