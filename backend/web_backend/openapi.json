@@ -1572,6 +1572,13 @@
             "type": "string",
             "title": "Content"
           },
+          "changes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Changes"
+          },
           "skipped": {
             "type": "boolean",
             "title": "Skipped",
@@ -2255,14 +2262,10 @@
             "type": "integer",
             "title": "Total Cost Rub"
           },
-          "max_bargaining_turns": {
-            "type": "integer",
-            "title": "Max Bargaining Turns"
-          },
           "max_dialogue_messages": {
             "type": "integer",
             "title": "Max Dialogue Messages",
-            "default": 20
+            "default": 30
           },
           "questionnaires": {
             "additionalProperties": {
@@ -2287,7 +2290,6 @@
           "role_order",
           "roles",
           "total_cost_rub",
-          "max_bargaining_turns",
           "role_settings_schema"
         ],
         "title": "Scenario"
