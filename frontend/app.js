@@ -3,9 +3,8 @@
 
   const $ = (id) => document.getElementById(id);
   const phaseLabels = {
-    positions: 'Раунд 1. Позиции',
-    negotiation: 'Раунд 2. Переговоры',
-    amendments: 'Раунд 3. Поправки',
+    positions: 'Доклад',
+    negotiation: 'Замечания и ответ',
     preparing_protocol: 'Подготовка протокола',
     forecasting: 'Расчёт прогноза',
     voting: 'Голосование',
@@ -198,7 +197,9 @@
       this.draft = null;
       this.cursor = 0;
       this.messages = new Map();
-      this.rounds = new Map();
+      this.currentRound = null;
+      this.currentPhase = null;
+      this.discussionNumber = 0;
       this.analysisResults = new Map();
       this.analysisFailures = new Set();
       this.questionnaireReviews = new Map();
@@ -369,7 +370,9 @@
       this.pollRefresh = false;
       this.cursor = 0;
       this.messages.clear();
-      this.rounds.clear();
+      this.currentRound = null;
+      this.currentPhase = null;
+      this.discussionNumber = 0;
       this.analysisResults.clear();
       this.analysisFailures.clear();
       this.questionnaireReviews.clear();
@@ -1003,15 +1006,18 @@
       if (this.messages.has(message.message_id)) return false;
       const number = this.messages.size + 1;
       const phase = message.phase;
-      let list = this.rounds.get(phase);
-      if (!list) {
+      let list = this.currentRound;
+      if (phase !== this.currentPhase || !list) {
+        if (phase === 'positions') this.discussionNumber += 1;
         const round = element('section', null, 'journal-round');
-        round.append(element('h2', phaseLabels[phase] || 'Выступления', 'journal-round-title'));
+        const label = `${this.discussionNumber}. ${phaseLabels[phase] || 'Выступления'}`;
+        round.append(element('h2', label, 'journal-round-title'));
         list = element('ol', null, 'round-messages');
         list.start = number;
         round.append(list);
         $('debate-feed').append(round);
-        this.rounds.set(phase, list);
+        this.currentRound = list;
+        this.currentPhase = phase;
       }
       const entry = element('li');
       const item = element('article', null, 'speech-item');
@@ -1027,6 +1033,9 @@
       heading.append(element('h3', this.roleName(message.role_id), 'speech-role'));
       const text = element('p', publicText(message.content), 'speech-text');
       item.append(heading, text);
+      if (message.changes?.length) {
+        item.append(element('p', `Зафиксировано: ${message.changes.join(' · ')}`, 'speech-changes'));
+      }
       entry.append(item);
       list.append(entry);
       this.messages.set(message.message_id, { item, number });
