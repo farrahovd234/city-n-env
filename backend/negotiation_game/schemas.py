@@ -388,15 +388,17 @@ def normalize_player_turn(payload: dict, player_ids: dict,
 
 
 def player_turn_examples(player_ids: dict, levers_config: list[dict], voting: bool,
-                         speaker: str | None = None) -> str:
+                         speaker: str | None = None, discussion: bool = False) -> str:
     """Компактный образец синтаксиса без навязывания решений."""
     empty = {"speech": "Позиция участника.",
              "own_contribution": {"action": "unchanged", "amount_millions": 0},
              "own_conditions": [], "pledge_demands": [], "condition_demands": [],
              "responses": [], "withdrawn_demands": [],
              "addressed_to": "everyone", "vote": "none"}
-    if voting:
+    if voting or discussion:
         empty["vote"] = "abstain"
+        if discussion:
+            empty["vote"] = "none"
         return "ПРИМЕР ФОРМАТА (не копируй решение): " + json.dumps(empty, ensure_ascii=False)
     sample = copy.deepcopy(empty)
     target = next((pid for pid, name in player_ids.items() if name != speaker), None)
