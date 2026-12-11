@@ -9,7 +9,8 @@ from consequences_model.catalog import HORIZON_MONTHS, SUBSYSTEM_LABELS, TIMELIN
 from negotiation_game.engine import _get_default_settings
 from negotiation_game.rules import is_owner
 
-from .questionnaires import MILLION, QUESTIONNAIRES, build_strategy, questionnaire_answers
+from .questionnaires import MILLION, QUESTIONNAIRES, questionnaire_answers
+from prompt_builders import build_strategy
 from .results import ROLE_BY_NAME, VOTES, illustration
 from .scenario import ROLES, game_settings, max_dialogue_messages, public_scenario
 
@@ -303,7 +304,7 @@ def validate_setup_settings(settings: SetupSettings) -> tuple[dict, list]:
                                     else lever["default"]) for lever in levers}
         roles.append({"role_id": role_id, "answers": values,
                       "conditions": conditions, "pledged_rub": values.get("start_money", 0) * MILLION,
-                      "strategy": build_strategy(role_id, values, levers, role["budget_millions"]),
+                      "strategy": build_strategy(role_id, values, levers, role["budget_millions"], QUESTIONNAIRES[role_id]),
                       "spent_on_conditions_rub": spent_on_conditions(levers, conditions)})
     return {"setup_mode": settings.mode, "roles": roles}, []
 
