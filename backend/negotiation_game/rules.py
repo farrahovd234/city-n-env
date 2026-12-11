@@ -66,7 +66,6 @@ def prepare_player_turn(answer: PlayerTurn, speaker: str, state: dict,
         if answer.vote is None:
             raise ValueError("На голосовании требуется for, against или abstain")
         if (answer.own_contribution_millions is not None or answer.own_levers
-                or answer.demands or answer.responses or answer.withdrawn_demands
                 or answer.addressed_to is not None):
             raise ValueError("На голосовании разрешены только speech и vote")
         return copy.deepcopy(state), {
@@ -128,77 +127,6 @@ def prepare_player_turn(answer: PlayerTurn, speaker: str, state: dict,
     if limit is not None and (player["contribution"] or 0) > limit:
         raise ValueError(f"Взнос {speaker} превышает допустимый потолок {limit / 1_000_000:g} млн ₽.")
 
-    existing = {d["id"]: d for d in candidate["demands"]}
-    response_ids = [r.demand_id for r in answer.responses]
-    if len(response_ids) != len(set(response_ids)):
-        raise ValueError("Нельзя дважды ответить на одно требование в одном ходе")
-    if len(answer.withdrawn_demands) != len(set(answer.withdrawn_demands)):
-        raise ValueError("Повторяющийся ID отзываемого требования")
-    counters = {r.demand_id for r in answer.responses if r.decision == "counter"}
-    counter_links = {d.counter_to for d in answer.demands if d.counter_to is not None}
-    if counters != counter_links:
-        raise ValueError("Каждый counter требует нового demands с соответствующим counter_to")
-
-    for response in answer.responses:
-        demand = existing.get(response.demand_id)
-        if demand is None or demand.get("withdrawn"):
-            raise ValueError(f"Требование {response.demand_id} не существует или отозвано")
-        if demand["target"] != speaker:
-            raise ValueError("Ответить на требование может только его адресат")
-        if response.decision == "accept":
-            if demand["demand_type"] == "pledge":
-                if answer.own_contribution_millions is None or not math.isclose(
-                        candidate["players"][speaker]["contribution"], demand["value"], abs_tol=1e-6):
-                    raise ValueError("accept требует явно указать согласованный собственный взнос")
-            elif (demand["lever_id"] not in answer.own_levers
-                  or answer.own_levers[demand["lever_id"]] != demand["value"]):
-                raise ValueError("accept требует явно указать согласованное собственное условие")
-        demand["response"] = response.decision
-        applied.append({"kind": "DEMAND_RESPONSE", "demand_id": response.demand_id,
-                        "decision": response.decision})
-    for demand_id in answer.withdrawn_demands:
-        demand = existing.get(demand_id)
-        if demand is None or demand["from"] != speaker or demand.get("withdrawn"):
-            raise ValueError("Отозвать можно только существующее собственное требование")
-        demand.update(withdrawn=True, status="withdrawn")
-        applied.append({"kind": "DEMAND_WITHDRAWN", "demand_id": demand_id})
-
-    for demand in answer.demands:
-        if demand.target not in names_by_id:
-            raise ValueError(f"Неизвестный player_id {demand.target}")
-        recipient = names_by_id[demand.target]
-        if recipient == speaker:
-            raise ValueError("Нельзя адресовать требование самому себе")
-        if demand.counter_to is not None and recipient != existing[demand.counter_to]["from"]:
-            raise ValueError("Встречное предложение адресуется автору исходного требования")
-        if demand.demand_type == "pledge":
-            value = money(demand.value, recipient)
-            title = "Взнос"
-        else:
-            lev = condition_value(demand.lever_id, demand.value, recipient)
-            value, title = demand.value, lev["title"]
-        # counter_to ссылается на проверенный выше ответ адресата.
-        seq = candidate.get("next_demand_id", 1)
-        demand_id = f"d{seq}"
-        candidate["next_demand_id"] = seq + 1
-        record = {"id": demand_id, "from": speaker, "target": recipient,
-                  "target_id": demand.target, "demand_type": demand.demand_type,
-                  "lever_id": demand.lever_id, "value": value, "text": demand.text,
-                  "title": title, "counter_to": demand.counter_to, "status": "pending"}
-        candidate["demands"].append(record)
-        applied.append({"kind": "DEMAND", **copy.deepcopy(record)})
-
-    # Статус согласования следует фактическим обязательствам, а не одной реплике.
-    for demand in candidate["demands"]:
-        if demand.get("withdrawn"):
-            continue
-        if demand["demand_type"] == "pledge":
-            contribution = candidate["players"][demand["target"]]["contribution"]
-            met = contribution is not None and contribution >= demand["value"]
-        else:
-            actual = candidate["levers"][demand["lever_id"]]
-            met = actual <= demand["value"] if type(actual) is int else actual == demand["value"]
-        demand["status"] = "agreed" if met else "pending"
     return candidate, {"type": "ACTION", "message": answer.speech,
                        "target": target, "applied": applied, "status": "ok"}
 
