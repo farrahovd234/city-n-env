@@ -251,7 +251,7 @@ class NegotiationEngine:
 
     async def _structured_turn(self, current: dict, phase: str, turn: int, messages: list | Any,
                          state: dict, levers_config: list[dict], total_cost: float,
-                         voting: bool = False, *, forced_against: str | None = None,
+                         voting: bool = False, *,
                           history: list[dict] | None = None,
                           turn_kind: str | None = None) -> tuple[PlayerTurn | None, dict]:
         """Проверяет структурированный ход и при необходимости запрашивает уточнение."""
@@ -260,11 +260,6 @@ class NegotiationEngine:
         session = getattr(self, "session", None)
         if session is not None:
             await session.begin_turn(current["profile"]["id"], turn)
-        if forced_against is not None:
-            answer = PlayerTurn(speech=forced_against, vote="against", own_contribution_millions=None,
-                                own_levers={}, demands=[], responses=[], withdrawn_demands=[], addressed_to=None)
-            _, action = prepare_player_turn(answer, current["name"], state, levers_config, total_cost, voting)
-            return answer, action
         llm = current["llm"]
         timeout = float(getattr(self, "request_timeout_seconds", 60))
         # ChatOpenAI уже содержит созданные SDK-клиенты. Одного model_copy с
@@ -392,98 +387,6 @@ class NegotiationEngine:
         }
 
 
-    # RAG, Контекст
-
-    async def _rag_context(self, speaker, profile, history, phase, retrieve=True, *, include_shared: bool = True) -> str:
-        config = self._input_data(getattr(self, "rag_config", None))
-        if not config or not getattr(self, "use_rag", True):
-            return ""
-
-        role = _rag_role(profile, speaker)
-        payload = config.get("corpus_b64")
-        if not payload:
-            raise ValueError("RAG: отсутствует корпус обязательных фактов и инструкций (corpus_b64)")
-        if getattr(self, "_rag_corpus_payload", None) != payload:
-            try:
-                raw = zlib.decompress(base64.b64decode(payload)).decode("utf-8")
-                records = [json.loads(line) for line in raw.splitlines() if line.strip()]
-                if any(not isinstance(record, dict)
-                       or not isinstance(record.get("chunk_id"), str)
-                       or not isinstance(record.get("text"), str)
-                       or not isinstance(record.get("audience"), list) for record in records):
-                    raise ValueError("Неверная структура фрагментов корпуса")
-            except (ValueError, zlib.error, UnicodeError) as exc:
-                raise ValueError("RAG: не удалось прочитать корпус обязательного контекста") from exc
-            self._rag_corpus_records = records
-            self._rag_corpus_payload = payload
-        records = self._rag_corpus_records
-        is_web_session = getattr(self, "session", None) is not None
-        allowed_areas = {"shared", "role"} if include_shared else {"role"}
-        core = [record for record in records
-                if record.get("area") in allowed_areas and role in record.get("audience", [])
-                and (not is_web_session or record["chunk_id"] not in STALE_WEB_RAG_IDS)]
-        if include_shared and not any(record.get("area") == "shared" for record in core):
-            raise ValueError(f"RAG: неполный обязательный контекст для роли {role!r}")
-        if not any(record.get("area") == "role" for record in core):
-            raise ValueError(f"RAG: неполный обязательный контекст для роли {role!r}")
-        core_ids = {record["chunk_id"] for record in core}
-        allowed_extra = {record["chunk_id"]: record for record in records
-                         if record.get("area") not in {"shared", "role"}
-                         and role in record.get("audience", []) and search_enabled(record)}
-        parts = [_rag_chunk_text(record) for record in core]
-
-        if not hasattr(self, "_rag_audit"):
-            self._rag_audit = []
-        audit = {"speaker": speaker, "phase": phase, "role": role,
-                 "core_chunk_ids": [record["chunk_id"] for record in core], "chunk_ids": [],
-                 "retrieval_status": "skipped"}
-        self._rag_audit.append(audit)
-        if not retrieve:
-            return "\n\n".join(parts)
-        if not allowed_extra:
-            audit["skip_reason"] = "no_allowed_sources"
-            return "\n\n".join(parts)
-        if not config.get("embedding_base_url"):
-            audit["skip_reason"] = "embedding_provider_unconfigured"
-            return "\n\n".join(parts)
-
-        recent = "\n".join(str(h.get("action", {}).get("message", ""))[:900] for h in history[-2:])
-        query = (f"{speaker}. Этап {phase}. {profile.get('intent', '')}\n"
-                 f"Текущая тема переговоров: {recent}")[:6000]
-        try:
-            import chromadb
-            from chromadb.config import Settings
-            from openai import AsyncOpenAI
-            key = config.get("embedding_api_key", "")
-            if hasattr(key, "get_secret_value"):
-                key = key.get_secret_value()
-            async with AsyncOpenAI(base_url=config["embedding_base_url"], api_key=key, timeout=30, max_retries=0) as client:
-                async with asyncio.timeout(30):
-                    vector = (await client.embeddings.create(model=config["embedding_model"], input=query)).data[0].embedding
-            if len(vector) != config["dimension"]:
-                raise ValueError("Размерность запроса не совпадает с базой")
-            db = chromadb.PersistentClient(path=config["chroma_path"], settings=Settings(anonymized_telemetry=False))
-            collection = db.get_collection(config["collection_name"], embedding_function=None)
-            result = collection.query(
-                query_embeddings=[vector],
-                n_results=config["top_k"],
-                where={"$and": [{"visible_" + role: True}, {"area": {"$nin": ["shared", "role"]}},
-                                 {"search_enabled": True}]},
-                include=["documents", "metadatas", "distances"],
-            )
-            chunks = [allowed_extra[cid] for cid, meta in
-                      zip(result["ids"][0], result["metadatas"][0])
-                      if cid in allowed_extra and cid not in core_ids and search_enabled(meta)
-                      and meta.get("area") not in {"shared", "role"}]
-        except Exception as exc:
-            audit["retrieval_status"] = "error"
-            audit["error_type"] = type(exc).__name__
-            return "\n\n".join(parts)
-
-        audit["retrieval_status"] = "ok"
-        audit["chunk_ids"] = [record["chunk_id"] for record in chunks]
-        parts.extend(_rag_chunk_text(record)[:3500] for record in chunks)
-        return "\n\n".join(parts)
 
 
     # ЕДИНАЯ СБОРКА ПРОМПТА ХОДА
@@ -642,14 +545,9 @@ class NegotiationEngine:
                 total_cost=total_cost, turn_number=p_idx + 1, total_voters=num_players,
                 majority_threshold=majority_threshold, forecast_context=forecast_text)
 
-            forced_against = None
-            if session is not None:
-                objections = session.vote_objections(current["profile"]["id"], state)
-                if objections:
-                    forced_against = "Голосую против. В проекте " + ", ".join(objections) + "."
             answer, action = await self._structured_turn(
                 current, "Голосование", turn_counter, messages,
-                state, levers_config, total_cost, voting=True, forced_against=forced_against,
+                state, levers_config, total_cost, voting=True,
             )
             command = answer.speech if answer is not None else ""
             vote_decision = action["vote"]
