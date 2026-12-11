@@ -86,8 +86,8 @@
                   <p>По итогам обсуждения фиксируется проект протокола. Для его принятия нужно большинство голосов «за» (не менее 3 из 5), даже если смета в 270 млн ₽ покрыта не полностью — дефицит передаётся в модель последствий и влияет на сроки и исполнение. Стороны могут голосовать «за», «против» или «воздержался»; при нарушении обязательных красных линий своей анкеты сторона голосует «против».</p>
                 </li>
                 <li>
-                  <strong>Итоги через 10 лет и Помощник</strong>
-                  <p>Любой исход передаётся в математическую модель последствий, которая показывает состояние города и реки через десять лет. После завершения партии откройте «Помощник»: он разберёт реплики выбранной стороны со ссылками на журнал и подскажет, что сохранить или изменить в анкете.</p>
+                  <strong>Итоги через 10 лет и Судья</strong>
+                  <p>Любой исход передаётся в математическую модель последствий, которая показывает состояние города и реки через десять лет. После завершения партии откройте «Судью»: он проверит доклады и замечания по сведениям кейса со ссылками на журнал.</p>
                 </li>
               </ol>
             </section>
@@ -128,13 +128,16 @@
             <p class="eyebrow-mono" id="newspaper-horizon"></p>
             <h2 class="final-outcome-title" id="outcome-title"></h2>
           </header>
+          <div class="final-review" id="final-review" hidden>
+            <section id="final-votes" class="doc-section" hidden></section>
+            <a href="#assistant" class="action-btn-solid">Открыть разбор судьи</a>
+          </div>
           <p id="result-state-copy" class="notice-inline" hidden></p>
           <p id="result-error" class="notice notice-error" role="alert" hidden></p>
           <article class="final-text herald-text" id="final-text-content"></article>
           <section class="doc-section final-cases" id="final-cases" hidden></section>
 
           <div class="final-documents" id="final-sidebar" hidden>
-            <section id="final-votes" class="doc-section" hidden></section>
             <section id="final-indicators" class="doc-section" hidden></section>
             <details class="doc-section doc-details" id="final-protocol" hidden>
               <summary id="final-protocol-title"></summary>
@@ -147,17 +150,14 @@
           </details>
         </div>
 
-        <!-- Экран 6: Помощник -->
+        <!-- Экран 6: Судья -->
         <div class="screen-view" data-screen-view="assistant" hidden>
           <section class="analysis" id="analysis-panel" aria-labelledby="analysis-title" hidden>
-            <div class="analysis-summary" id="analysis-summary"></div>
-            <p id="analysis-status" class="notice-inline" role="status" hidden></p>
-            <p id="analysis-error" class="notice notice-error" role="alert" hidden></p>
-            <section class="analysis-preview" id="analysis-preview" aria-labelledby="analysis-preview-title" hidden>
-              <h2 id="analysis-preview-title">Реплики к разбору</h2>
-              <div id="analysis-preview-quotes"></div>
-            </section>
-            <section id="analysis-result" aria-labelledby="analysis-result-title" hidden></section>
+            <p class="notice-inline">Судья проверяет публичные реплики по сведениям кейса, не видя анкеты и личные инструкции сторон.</p>
+            <p id="judge-status" class="notice-inline" role="status"></p>
+            <section id="judge-result" aria-label="Разбор судьи"></section>
+            <div hidden><div id="analysis-summary"></div><p id="analysis-status"></p><p id="analysis-error"></p>
+              <section id="analysis-preview"><div id="analysis-preview-quotes"></div></section><section id="analysis-result"></section></div>
           </section>
         </div>
       </section>
@@ -227,7 +227,7 @@
           <h1 class="menu-title" id="result-title">РЕЗУЛЬТАТ</h1>
           <nav class="menu-grid menu-grid-single" aria-label="Действия по итогам">
             <div class="menu-items-group">
-              <button type="button" class="menu-btn menu-btn-primary" id="open-assistant" aria-controls="analysis-panel" hidden>ПОМОЩНИК</button>
+              <button type="button" class="menu-btn menu-btn-primary" id="open-assistant" aria-controls="analysis-panel" hidden>СУДЬЯ</button>
               <a href="#journal-archive" class="menu-link" id="open-archive-link" hidden>ЖУРНАЛ ЗАСЕДАНИЯ</a>
               <button type="button" class="menu-btn" id="retry-result" hidden>ПОВТОРИТЬ РАСЧЁТ</button>
               <a href="#start" id="finish-game" class="menu-link menu-btn-primary">ЗАВЕРШИТЬ</a>
@@ -235,16 +235,14 @@
           </nav>
         </div>
 
-        <!-- Меню: Помощник -->
+        <!-- Меню: Судья -->
         <div class="menu-view" data-menu-view="assistant" hidden>
-          <h1 class="menu-title" id="analysis-title">ПОМОЩНИК</h1>
-          <nav class="menu-grid menu-grid-single" aria-label="Выбор стороны для разбора">
+          <h1 class="menu-title" id="analysis-title">СУДЬЯ</h1>
+          <nav class="menu-grid menu-grid-single" aria-label="Судейский разбор">
             <div class="menu-col-stack">
-              <ol class="menu-items-group roles-list" id="analysis-roles-nav"></ol>
-              <form id="analysis-form" class="sr-only">
-                <label for="analysis-role">Сторона переговоров</label>
-                <select id="analysis-role"></select>
-              </form>
+              <div class="menu-items-group"><button type="button" class="menu-btn menu-btn-primary" id="judge-start">ПРОВЕСТИ РАЗБОР</button></div>
+              <ol class="menu-items-group roles-list" id="analysis-roles-nav" hidden></ol>
+              <form id="analysis-form" class="sr-only"><label for="analysis-role">Сторона переговоров</label><select id="analysis-role"></select></form>
             </div>
             <div class="menu-action-col">
               <a href="#final" class="menu-link">К ИТОГАМ</a>
