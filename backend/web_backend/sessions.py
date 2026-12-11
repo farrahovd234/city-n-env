@@ -18,7 +18,7 @@ from negotiation_game.engine import NegotiationEngine
 
 from .game_contract import (SPEECH_PHASES, default_settings, make_protocol, projection, questionnaire_levers,
                             scenario_contract, votes)
-from .questionnaires import MILLION, QUESTIONNAIRES, vote_objections
+from .questionnaires import MILLION, QUESTIONNAIRES
 from .scenario import game_profiles, split_game_options
 
 
@@ -154,10 +154,6 @@ class GameSession:
             except Exception:
                 logger.warning("Не удалось пересчитать сохранённую партию %s", state["game_id"], exc_info=True)
         return {**state, "result": result, "available_actions": actions}
-
-    def vote_objections(self, role_id, state):
-        role = next(role for role in self.state["settings"]["roles"] if role["role_id"] == role_id)
-        return vote_objections(role_id, role["answers"], state)
 
     def save(self):
         self._last_saved = self.store.save(self.record)
