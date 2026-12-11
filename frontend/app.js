@@ -201,6 +201,9 @@
       this.currentPhase = null;
       this.discussionNumber = 0;
       this.analysisResults = new Map();
+      this.judge = null;
+      this.judgeTimer = null;
+      this.judgeLoading = false;
       this.analysisFailures = new Set();
       this.questionnaireReviews = new Map();
       this.pollTimer = null;
@@ -257,6 +260,7 @@
         void this.requestAnalysis();
       };
       $('analysis-role').onchange = () => this.resumeAnalysis();
+      $('judge-start').onclick = () => void this.requestJudge();
       $('open-assistant').onclick = () => { window.location.hash = 'assistant'; };
       $('finish-game').onclick = () => {
         this.clear();
@@ -355,6 +359,7 @@
 
     clear() {
       clearTimeout(this.pollTimer);
+      clearTimeout(this.judgeTimer);
       this.finishSpeechReveal();
       const id = this.game?.game_id || sessionStorage.getItem(savedGame) || localStorage.getItem(savedGame);
       if (id) localStorage.removeItem(draftKey(id));
@@ -374,6 +379,10 @@
       this.currentPhase = null;
       this.discussionNumber = 0;
       this.analysisResults.clear();
+      this.judge = null;
+      this.judgeLoading = false;
+      $('judge-result').replaceChildren();
+      $('judge-status').textContent = '';
       this.analysisFailures.clear();
       this.questionnaireReviews.clear();
       this.analysisRequest = null;
@@ -509,7 +518,7 @@
         };
         link.textContent = this.game ? labels[stage] : 'ИГРАТЬ';
       }
-      if (name === 'assistant') this.resumeAnalysis();
+      if (name === 'assistant') void this.resumeJudge();
 
       if (previousScreen !== name || previous !== page) {
         $('main-info-col').scrollTop = 0;
@@ -1249,6 +1258,7 @@
       $('retry-result').hidden = !game.available_actions.includes('retry_result');
       $('final-heading').hidden = !result;
       $('final-sidebar').hidden = !result && !game.protocol && !game.vote_summary;
+      $('final-review').hidden = !game.vote_summary;
       $('final-indicators').hidden = !result;
 
       this.renderVotes($('final-votes'));
@@ -1286,18 +1296,113 @@
 
       $('analysis-panel').hidden = game.status !== 'completed';
       $('open-assistant').hidden = game.status !== 'completed';
-      if (game.status === 'completed' && !$('analysis-role').options.length) {
-        $('analysis-role').replaceChildren(...this.roles.map((role) => new Option(role.name, role.id)));
-        this.renderAssistantRolesNav();
-        try {
-          const saved = JSON.parse(sessionStorage.getItem(analysisKey(game.game_id)) || '[]');
-          for (const [roleId, report] of saved) this.analysisResults.set(roleId, report);
-          const roleId = sessionStorage.getItem(analysisRoleKey(game.game_id));
-          if (this.roles.some((role) => role.id === roleId)) $('analysis-role').value = roleId;
-        } catch {
-          this.analysisResults.clear();
+      if (game.status === 'completed' && this.currentScreen === 'assistant') void this.resumeJudge();
+    }
+
+    async resumeJudge() {
+      if (!this.game || this.game.status !== 'completed' || this.judgeLoading) return;
+      const gameId = this.game.game_id;
+      this.judgeLoading = true;
+      let shouldStart = false;
+      try {
+        const result = await api(`/${gameId}/judge`);
+        if (this.game?.game_id !== gameId) return;
+        this.judge = result;
+        this.showJudge();
+        shouldStart = result.status === 'idle';
+      } catch {
+        if (this.game?.game_id !== gameId) return;
+        $('judge-status').textContent = 'Не удалось загрузить разбор судьи.';
+      } finally {
+        this.judgeLoading = false;
+      }
+      if (shouldStart && this.currentScreen === 'assistant') void this.requestJudge();
+    }
+
+    async requestJudge() {
+      if (!this.game || this.game.status !== 'completed' || this.judgeLoading) return;
+      const gameId = this.game.game_id;
+      this.judgeLoading = true;
+      $('judge-start').disabled = true;
+      try {
+        const result = await api(`/${gameId}/judge`, 'POST');
+        if (this.game?.game_id !== gameId) return;
+        this.judge = result;
+        this.showJudge();
+      } catch (error) {
+        if (this.game?.game_id !== gameId) return;
+        $('judge-status').textContent = error.message || 'Не удалось запустить разбор судьи.';
+      } finally {
+        this.judgeLoading = false;
+      }
+    }
+
+    showJudge() {
+      const state = this.judge || { status: 'idle', cycles: [] };
+      const button = $('judge-start');
+      button.hidden = state.status === 'completed';
+      button.disabled = state.status === 'running';
+      button.textContent = state.status === 'failed' ? 'ПРОДОЛЖИТЬ РАЗБОР' : 'ПРОВЕСТИ РАЗБОР';
+      const labels = {
+        idle: 'Разбор ещё не проводился.', running: 'Судья проверяет реплики…',
+        failed: state.error || 'Разбор прерван.', completed: 'Разбор завершён.',
+      };
+      $('judge-status').textContent = labels[state.status];
+      const verdicts = {
+        contradiction: 'Противоречит кейсу', unsupported: 'Не подтверждено кейсом',
+        found_problem: 'Нашёл проблему', valid_question: 'Обоснованное уточнение',
+        unfounded: 'Необоснованная претензия', insufficient_data: 'Недостаточно данных',
+      };
+      const result = $('judge-result');
+      result.replaceChildren();
+      for (const [index, cycle] of state.cycles.entries()) {
+        const report = this.game.messages.find((item) => item.message_id === cycle.report_id);
+        const card = element('section', null, 'analysis-card');
+        card.append(element('h2', `${index + 1}. Доклад: ${this.roleName(report?.role_id)}`));
+        if (!cycle.report.problems.length) card.append(element('p', 'Существенных проблем по данным кейса судья не нашёл.'));
+        for (const problem of cycle.report.problems) {
+          card.append(element('h3', verdicts[problem.verdict] || problem.verdict),
+            element('p', problem.reason));
+          for (const sentenceId of problem.report_sentence_ids || []) {
+            const sentence = cycle.report_sentences?.[sentenceId - 1];
+            if (sentence) this.appendAnalysisEvidence(card,
+              [{ message_id: cycle.report_id, quote: sentence }], true);
+          }
+          if (problem.quote) this.appendAnalysisEvidence(card,
+            [{ message_id: cycle.report_id, quote: problem.quote }], true);
+          for (const sentenceId of problem.case_sentence_ids || []) {
+            const sentence = state.case_sentences?.[sentenceId - 1];
+            if (sentence) card.append(element('p', `Кейс, предложение ${sentenceId}: «${sentence}»`));
+          }
+          if (problem.case_quote) card.append(element('p', `Кейс: «${problem.case_quote}»`));
         }
-        this.showAnalysis();
+        card.append(element('h3', 'Замечания слушателей'));
+        for (const review of cycle.objections) {
+          const message = this.game.messages.find((item) => item.message_id === review.message_id);
+          const item = element('div', null, 'judge-objection');
+          item.append(element('h4', `${this.roleName(message?.role_id)} — ${verdicts[review.verdict] || review.verdict}`),
+            element('p', review.reason));
+          for (const sentenceId of review.objection_sentence_ids || []) {
+            const sentence = cycle.objection_sentences?.[review.message_id]?.[sentenceId - 1];
+            if (sentence) this.appendAnalysisEvidence(item,
+              [{ message_id: review.message_id, quote: sentence }], true);
+          }
+          for (const sentenceId of review.report_sentence_ids || []) {
+            const sentence = cycle.report_sentences?.[sentenceId - 1];
+            if (sentence) this.appendAnalysisEvidence(item,
+              [{ message_id: cycle.report_id, quote: sentence }], true);
+          }
+          if (review.quote) this.appendAnalysisEvidence(item,
+            [{ message_id: review.message_id, quote: review.quote }], true);
+          if (review.report_quote) this.appendAnalysisEvidence(item,
+            [{ message_id: cycle.report_id, quote: review.report_quote }], true);
+          card.append(item);
+        }
+        result.append(card);
+      }
+      clearTimeout(this.judgeTimer);
+      if (state.status === 'running' && this.currentScreen === 'assistant') {
+        this.judgeTimer = setTimeout(() => void this.resumeJudge(), 2000);
       }
     }
 
