@@ -187,6 +187,7 @@ async def judge_call(games: InteractiveGames, schema: type[BaseModel], prompt: s
     try:
         return schema.model_validate_json(content)
     except Exception as exc:
+        logger.error("Судья вернул JSON не по схеме %s; исходный ответ: %s", schema.__name__, content)
         raise ValueError("Судья вернул JSON не по заданной схеме") from exc
 
 
