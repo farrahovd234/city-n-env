@@ -11,7 +11,7 @@ import asyncio
 import httpx
 
 from negotiation_game.engine import NegotiationEngine
-from negotiation_game.schemas import PlayerTurn
+from negotiation_game.schemas import PlayerTurn, decode_player_turn_input, normalize_player_turn, player_turn_tool_schema
 from prompt_builders import build_discussion_messages, build_strategy
 from langchain_core.messages import AIMessage
 from web_backend.scenario import game_profiles, game_settings, max_dialogue_messages, public_scenario
@@ -22,13 +22,57 @@ from web_backend.app import create_app
 
 def speech_turn(**changes):
     values = dict(speech="Позиция стороны.", own_contribution_millions=None,
-                  own_levers={}, demands=[], responses=[], withdrawn_demands=[],
+                  own_levers={},
                   addressed_to=None, vote=None)
     values.update(changes)
     return PlayerTurn(**values)
 
 
 class ActionPermissions(unittest.TestCase):
+    def test_boolean_condition_decodes_explicit_answers(self):
+        base = {"speech": "Обеспечим воду.", "own_contribution": {"action": "unchanged", "amount_millions": 0},
+                "own_conditions": [], "addressed_to": "everyone", "vote": "none"}
+        levers = [{"id": "water_supply", "type": "bool"}]
+        for text, expected in (("true", True), ("false", False), ("да", True), ("нет", False)):
+            with self.subTest(text=text):
+                base["own_conditions"] = [{"lever_id": "water_supply", "value_json": text}]
+                self.assertIs(decode_player_turn_input(base, levers)["own_levers"]["water_supply"], expected)
+        base["own_conditions"] = [{"lever_id": "water_supply", "value_json": "вода"}]
+        with self.assertRaisesRegex(ValueError, "'вода'"):
+            decode_player_turn_input(base, levers)
+
+    def test_percent_enum_decodes_numeric_spelling(self):
+        base = {"speech": "Сохраним мощность.", "own_contribution": {"action": "unchanged", "amount_millions": 0},
+                "own_conditions": [], "addressed_to": "everyone", "vote": "none"}
+        levers = [{"id": "plant_mode", "type": "str", "allowed": ["100%", "70%"]}]
+        for text, expected in (("100%", "100%"), ("100", "100%"), ("70", "70%")):
+            with self.subTest(text=text):
+                base["own_conditions"] = [{"lever_id": "plant_mode", "value_json": text}]
+                self.assertEqual(decode_player_turn_input(base, levers)["own_levers"]["plant_mode"], expected)
+
+    def test_turn_tool_has_no_formal_demands(self):
+        schema = player_turn_tool_schema({"city": "Администрация", "region": "Регион"})
+        for field in ("pledge_demands", "condition_demands", "responses", "withdrawn_demands"):
+            self.assertNotIn(field, schema["properties"])
+
+    def test_voting_tool_requires_only_speech_and_vote(self):
+        schema = player_turn_tool_schema({"city": "Администрация"}, voting=True)
+        self.assertEqual(set(schema["properties"]), {"speech", "vote"})
+        self.assertEqual(set(schema["required"]), {"speech", "vote"})
+        self.assertEqual(schema["properties"]["vote"]["enum"], ["for", "against", "abstain"])
+        normalized, _ = normalize_player_turn({"speech": "Поддерживаю.", "vote": "for"},
+                                               {"city": "Администрация"}, voting=True)
+        self.assertEqual(normalized["own_levers"], {})
+        self.assertIsNone(normalized["own_contribution_millions"])
+
+    def test_tool_lists_allowed_values_for_owned_conditions(self):
+        schema = player_turn_tool_schema({"region": "Регион"}, levers_config=[
+            {"id": "guilt", "owner": "Регион", "type": "str", "allowed": ["shared", "holding", "city"]},
+            {"id": "tax_relief", "owner": "Регион", "type": "bool"}], speaker="Регион")
+        description = schema["properties"]["own_conditions"]["description"]
+        self.assertIn("guilt: shared, holding, city", description)
+        self.assertIn("tax_relief: true, false", description)
+
     def test_session_records_repeated_phases_and_changes(self):
         class Store:
             def save(self, record):
@@ -85,20 +129,47 @@ class ActionPermissions(unittest.TestCase):
                       for index, player in enumerate(players[1:], 1)]
         messages = build_discussion_messages(
             current=players[0], history=objections, kind="reply",
-            chair=players[0]["name"], objections=objections)
+            chair=players[0]["name"], state=state, levers_config=settings["levers"],
+            total_cost=settings["total_cost"], objections=objections)
         self.assertIn(players[0]["prompt"], messages[0].content)
         for objection in objections:
             self.assertIn(f"{objection['speaker']}: {objection['command']}", messages[1].content)
 
-    def test_discussion_prompt_omits_protocol_state(self):
+    def test_discussion_prompt_includes_current_protocol_state(self):
         current = {"name": "Экологи", "prompt": "Нужны независимые измерения."}
         history = [{"turn": 1, "speaker": "Город", "command": "Начнём с воды."}]
+        state = {"players": {"Город": {"contribution": 20_000_000}},
+                 "levers": {"open_sensors": True}}
+        levers = [{"id": "open_sensors", "title": "Открытые датчики"}]
         messages = build_discussion_messages(
-            current=current, history=history, kind="objection", chair="Город")
+            current=current, history=history, kind="objection", chair="Город",
+            state=state, levers_config=levers, total_cost=270_000_000)
         self.assertIn("Нужны независимые измерения", messages[0].content)
         self.assertIn("Начнём с воды", messages[1].content)
         self.assertNotIn("PlayerTurn", messages[0].content)
-        self.assertNotIn("ТЕКУЩЕЕ СОСТОЯНИЕ", messages[1].content)
+        self.assertIn("Город: 20 млн руб.", messages[1].content)
+        self.assertIn("Открытые датчики (open_sensors): True", messages[1].content)
+        state["players"]["Город"]["contribution"] = 30_000_000
+        state["levers"]["open_sensors"] = False
+        next_messages = build_discussion_messages(
+            current=current, history=history, kind="objection", chair="Город",
+            state=state, levers_config=levers, total_cost=270_000_000)
+        self.assertIn("Город: 30 млн руб.", next_messages[1].content)
+        self.assertIn("Открытые датчики (open_sensors): False", next_messages[1].content)
+
+    def test_phase_instructions_are_distinct(self):
+        current = {"name": "Город", "prompt": "Приоритет — питьевая вода."}
+        context = {"state": {"players": {"Город": {"contribution": 0}}, "levers": {}},
+                   "levers_config": [], "total_cost": 270_000_000}
+        statement = build_discussion_messages(current=current, history=[], kind="statement", chair="Город", **context)
+        objection = build_discussion_messages(current=current, history=[], kind="objection", chair="Холдинг", **context)
+        reply = build_discussion_messages(current=current, history=[], kind="reply", chair="Город",
+                                          objections=[{"speaker": "Жители", "command": "Кто доставит воду?"}], **context)
+        self.assertIn("собственные\nобязательства", statement[0].content)
+        self.assertNotIn("четыре замечания", statement[0].content)
+        self.assertIn("одно конкретное", objection[0].content)
+        self.assertIn("автора каждого замечания", reply[0].content)
+        self.assertIn("Жители: Кто доставит воду?", reply[1].content)
 
     def test_questionnaire_strategy_uses_prompt_config(self):
         role_id = "city_administration"
@@ -125,12 +196,13 @@ class DiscussionOrder(unittest.IsolatedAsyncioTestCase):
             engine._debug_calls.append({"phase": phase, "turn": turn, "player": current["name"]})
             if phase == "Замечание":
                 return AIMessage(content=f"Замечание {counter} стороны {current['name']}.")
+            if phase == "Голосование":
+                return {"parsed": {"speech": f"Голос {counter}.", "vote": "for"}}
             return {"parsed": {
                 "speech": f"Реплика {counter} стороны {current['name']}.",
                 "own_contribution": {"action": "unchanged", "amount_millions": 0},
-                "own_conditions": [], "pledge_demands": [], "condition_demands": [],
-                "responses": [], "withdrawn_demands": [], "addressed_to": "everyone",
-                "vote": "for" if phase == "Голосование" else "none",
+                "own_conditions": [], "addressed_to": "everyone",
+                "vote": "none",
             }}
 
         with TemporaryDirectory() as directory:
@@ -159,6 +231,11 @@ class DiscussionOrder(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(snapshot["protocol_status"], {"accepted", "rejected"})
                     self.assertEqual(sum(snapshot["vote_summary"][key] for key in
                                          ("for", "against", "abstain")), 5)
+                    self.assertEqual(len(snapshot["vote_summary"]["votes"]), 5)
+                    self.assertEqual([vote["comment"] for vote in snapshot["vote_summary"]["votes"]],
+                                     [f"Голос {turn}." for turn in range(31, 36)])
+                    self.assertEqual([vote["role_id"] for vote in snapshot["vote_summary"]["votes"]],
+                                     snapshot["scenario"]["role_order"])
                     self.assertIsNotNone(snapshot["result"])
 
     async def test_complete_party_keeps_voting_result(self):
@@ -181,12 +258,13 @@ class DiscussionOrder(unittest.IsolatedAsyncioTestCase):
             engine._debug_calls.append({"phase": phase, "turn": turn, "player": current["name"]})
             if phase == "Замечание":
                 return AIMessage(content=f"Замечание {calls} от {current['name']}.")
+            if phase == "Голосование":
+                return {"parsed": {"speech": f"Голос {calls}.", "vote": "for"}}
             return {"parsed": {
                 "speech": f"Уникальная реплика {calls} от {current['name']}.",
                 "own_contribution": {"action": "unchanged", "amount_millions": 0},
-                "own_conditions": [], "pledge_demands": [], "condition_demands": [],
-                "responses": [], "withdrawn_demands": [], "addressed_to": "everyone",
-                "vote": "for" if phase == "Голосование" else "none",
+                "own_conditions": [], "addressed_to": "everyone",
+                "vote": "none",
             }}
 
         engine._invoke_model = invoke
@@ -214,8 +292,7 @@ class DiscussionOrder(unittest.IsolatedAsyncioTestCase):
                 "speech": f"Замечание {calls}",
                 "own_contribution": {"action": "set" if calls == 1 else "unchanged",
                                      "amount_millions": 1 if calls == 1 else 0},
-                "own_conditions": [], "pledge_demands": [], "condition_demands": [],
-                "responses": [], "withdrawn_demands": [], "addressed_to": "everyone", "vote": "none",
+                "own_conditions": [], "addressed_to": "everyone", "vote": "none",
             }}
 
         engine._invoke_model = invoke
@@ -224,7 +301,7 @@ class DiscussionOrder(unittest.IsolatedAsyncioTestCase):
         state = {"player_ids": {"city_administration": "Администрация"},
                  "players": {"Администрация": {"contribution": None, "share": 0,
                                                  "max_budget": 10_000_000, "spent_on_levers": 0}},
-                 "levers": {}, "demands": []}
+                 "levers": {}}
         before = copy.deepcopy(state)
         with self.assertRaisesRegex(ValueError, "Некорректный ответ модели"):
             await engine._structured_turn(
@@ -247,8 +324,7 @@ class DiscussionOrder(unittest.IsolatedAsyncioTestCase):
             engine._debug_calls.append({"phase": phase, "turn": turn, "player": current["name"]})
             return {"parsed": {"speech": "Нужна чистая вода.",
                                "own_contribution": {"action": "unchanged", "amount_millions": 0},
-                               "own_conditions": [], "pledge_demands": [], "condition_demands": [],
-                               "responses": [], "withdrawn_demands": [], "addressed_to": "everyone",
+                               "own_conditions": [], "addressed_to": "everyone",
                                "vote": "none"}}
 
         engine._invoke_model = invoke
@@ -257,7 +333,7 @@ class DiscussionOrder(unittest.IsolatedAsyncioTestCase):
         state = {"player_ids": {"city_administration": "Администрация"},
                  "players": {"Администрация": {"contribution": None, "share": 0,
                                                   "max_budget": 10_000_000, "spent_on_levers": 0}},
-                 "levers": {}, "demands": []}
+                 "levers": {}}
         answer, _ = await engine._structured_turn(
             current, "Доклад", 1, [], state, [], 10_000_000, turn_kind="statement")
         self.assertEqual(answer.speech, "Нужна чистая вода.")
@@ -268,7 +344,7 @@ class DiscussionOrder(unittest.IsolatedAsyncioTestCase):
                     "profile": {"id": f"role_{index}"}}
                    for index in range(5)]
         state = {"player_ids": {p["profile"]["id"]: p["name"] for p in players},
-                 "players": {}, "levers": {}, "demands": []}
+                 "players": {}, "levers": {}}
         engine._debug_initial_state = copy.deepcopy(state)
         engine._live_history = []
 
