@@ -3,9 +3,7 @@
   "settings": {
     "water_cost": 50,
     "monitoring_cost": 20,
-    "reconstruction_cost": 200,
-    "max_rounds": 10,
-    "bargaining_order": "dynamic"
+    "reconstruction_cost": 200
   },
   "game": {
     "voting_temperature": 0.1,
