@@ -128,9 +128,7 @@ class GameSession:
 
     def draft_scenario(self):
         current = scenario_contract(self.options)
-        scenario = {**self.state["scenario"],
-                    "max_bargaining_turns": current["max_bargaining_turns"],
-                    "max_dialogue_messages": current["max_dialogue_messages"]}
+        scenario = {**self.state["scenario"], "max_dialogue_messages": current["max_dialogue_messages"]}
         if "questionnaires" in scenario:
             scenario["questionnaires"] = QUESTIONNAIRES
         return scenario
@@ -232,6 +230,15 @@ class GameSession:
             turn = str(row["turn"])
             message = {"message_id": turn, "turn_id": turn, "role_id": role_by_name[row["speaker"]],
                        "phase": phase, "content": content}
+            changes = []
+            for item in row["action"].get("applied", []):
+                if item["kind"] == "PLEDGE":
+                    changes.append(f"Взнос: {item['contribution'] / MILLION:g} млн ₽")
+                elif item["kind"] == "LEVER":
+                    value = item["value"]
+                    changes.append(f"{item['title']}: {'да' if value is True else 'нет' if value is False else value}")
+            if changes:
+                message["changes"] = changes
             if not row["command"]:
                 message["skipped"] = True
             self.state["messages"].append(message)
