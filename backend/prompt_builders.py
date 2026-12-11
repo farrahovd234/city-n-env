@@ -2,7 +2,7 @@
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from consequences_model.catalog import TIMELINE_MONTHS
-from negotiation_game.report import render_draft_treaty, render_voter_checklist, render_history
+from negotiation_game.report import render_draft_treaty, render_voter_checklist, render_history, format_money
 from PROMPT_CONFIG import (STATE_PROMPT, CASE_PROMPT, NEGOTIATION_CONTEXT, REPORT_PROMPT, ANSWER_PROMPT,
                            LISTENER_PROMPT, CUSTOM_INSTRUCTION_HEADING, ROLE_DESCRIPTIONS,
                            EXTENDED_TIMELINE_CONDITIONS, FINANCIAL_FIELDS,
@@ -80,7 +80,8 @@ def build_strategy(role_id: str, answers: dict, own_conditions: list[dict], budg
 
 
 def build_discussion_messages(*, current: dict, history: list[dict], kind: str,
-                              chair: str, objections: list[dict] | None = None) -> list:
+                              chair: str, state: dict, levers_config: list[dict], total_cost: float,
+                              objections: list[dict] | None = None) -> list:
     """Only shared context, role strategy and the public conversation reach discussion models."""
     personal_prompt = current["prompt"]
     instruction = {"statement": REPORT_PROMPT, "objection": LISTENER_PROMPT,
@@ -88,6 +89,14 @@ def build_discussion_messages(*, current: dict, history: list[dict], kind: str,
     system = "\n\n".join((STATE_PROMPT, PERSONAL_PROMPT_HEADING.format(strategy=personal_prompt),
                           CASE_PROMPT, NEGOTIATION_CONTEXT, instruction))
     lines = [DISCUSSION_TURN_TEXT.format(chair=chair, kind=kind)]
+    contract = ["Текущее состояние протокола перед этим ходом (зафиксированные значения):",
+                f"Смета проекта: {format_money(total_cost)}.", "Взносы сторон:"]
+    contract.extend(f"- {name}: {format_money(player.get('contribution') or 0)}"
+                    for name, player in state["players"].items())
+    contract.append("Условия протокола:")
+    contract.extend(f"- {lever['title']} ({lever['id']}): {state['levers'][lever['id']]}"
+                    for lever in levers_config)
+    lines.append("\n".join(contract))
     if history:
         lines.append(DISCUSSION_HISTORY_HEADING + render_history(history))
     if kind == "reply":
