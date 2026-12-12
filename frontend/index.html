@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#ffffff">
   <title>Город N</title>
-  <link rel="stylesheet" href="style.css">
-  <script src="app.js" defer></script>
+  <link rel="stylesheet" href="style.css?v=state-1">
+  <script src="app.js?v=state-1" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-info-col">Перейти к содержанию</a>
@@ -190,6 +190,7 @@
         <!-- Меню: Настройка ролей -->
         <div class="menu-view" data-menu-view="settings" hidden>
           <h1 class="menu-title">НАСТРОЙТЕ РОЛИ</h1>
+          <section id="settings-scores" class="settings-scores" aria-label="Оценки текущей анкеты"></section>
           <nav class="menu-grid menu-grid-single" aria-label="Анкеты сторон">
             <div class="menu-col-stack">
               <div class="menu-meta-row" id="settings-progress-row">
@@ -209,6 +210,10 @@
         <!-- Меню: Дебаты -->
         <div class="menu-view" data-menu-view="debate" hidden>
           <h1 class="menu-title" id="phase-title">ИДУТ ДЕБАТЫ</h1>
+          <div class="debate-dashboard">
+            <section id="score-panel" class="score-panel" aria-label="Близость договора к целям ролей"></section>
+            <section id="draft-protocol-panel" class="draft-protocol-panel" aria-label="Текущее состояние договора"></section>
+          </div>
           <nav class="menu-grid menu-grid-single" aria-label="Управление заседанием">
             <div class="menu-col-stack">
               <div class="menu-items-group">
