@@ -1,9 +1,5 @@
 """Build model messages and role strategies from PROMPT_CONFIG data."""
 
-import json
-from functools import lru_cache
-from pathlib import Path
-
 from langchain_core.messages import HumanMessage, SystemMessage
 from consequences_model.catalog import TIMELINE_MONTHS
 from negotiation_game.report import render_draft_treaty, render_voter_checklist, render_history, format_money
@@ -28,7 +24,12 @@ def build_strategy(role_id: str, answers: dict, own_conditions: list[dict], budg
             return STRATEGY_TEXT["amount"].format(value=value, percent=percent)
 
         funding.append(STRATEGY_TEXT["budget"].format(budget=budget))
-        cap = answers["max_money"]
+        water_supply = role_id == "city_administration" and answers["water_supply"]
+        cap = min(answers["max_money"], 10) if water_supply else answers["max_money"]
+        if water_supply:
+            funding.append(STRATEGY_TEXT["water_reserve"])
+        if "start_money" in answers:
+            funding.append(STRATEGY_TEXT["start_money"].format(amount=amount(answers["start_money"])))
         comfort = answers["comfort_money"]
         funding.extend((
             STRATEGY_TEXT["comfort_money"].format(amount=amount(comfort)),
@@ -79,22 +80,6 @@ def build_strategy(role_id: str, answers: dict, own_conditions: list[dict], budg
     return strategy
 
 
-@lru_cache(maxsize=1)
-def public_target_context() -> str:
-    target = json.loads((Path(__file__).parent / "web_backend" / "state_obje.json").read_text(encoding="utf-8-sig"))
-    lines = ["Общий учебный ориентир договора (одинаков для всех сторон, не является уже принятым протоколом):",
-             f"- Покрыть смету: {target['funding_target_millions']} млн ₽.",
-             "- Ориентиры взносов в млн ₽:"]
-    lines.extend(f"  {role_id}: {amount}"
-                 for role_id, amount in target["funding_by_role_millions"].items())
-    lines.append("- Ориентиры условий протокола:")
-    lines.extend(f"  {field}: {json.dumps(value, ensure_ascii=False)}"
-                 for field, value in target["levers"].items() if value is not None)
-    lines.append("Для условий с null объективный вариант не установлен; не выдавай догадку за факт. "
-                 "Отклонение от ориентира допустимо, если оно конкретно обосновано ограничениями или компромиссом.")
-    return "\n".join(lines)
-
-
 def build_discussion_messages(*, current: dict, history: list[dict], kind: str,
                               chair: str, state: dict, levers_config: list[dict], total_cost: float,
                               objections: list[dict] | None = None) -> list:
@@ -103,7 +88,7 @@ def build_discussion_messages(*, current: dict, history: list[dict], kind: str,
     instruction = {"statement": REPORT_PROMPT, "objection": LISTENER_PROMPT,
                    "reply": ANSWER_PROMPT}[kind]
     system = "\n\n".join((STATE_PROMPT, PERSONAL_PROMPT_HEADING.format(strategy=personal_prompt),
-                          CASE_PROMPT, public_target_context(), NEGOTIATION_CONTEXT, instruction))
+                          CASE_PROMPT, NEGOTIATION_CONTEXT, instruction))
     lines = [DISCUSSION_TURN_TEXT.format(chair=chair, kind=kind)]
     contract = ["Текущее состояние протокола перед этим ходом (зафиксированные значения):",
                 f"Смета проекта: {format_money(total_cost)}.", "Взносы сторон:"]
@@ -150,7 +135,7 @@ def build_voting_messages(*, current: dict, state: dict, levers_config: list[dic
     """The final protocol is shown only when each role votes."""
     speaker = current["name"]
     system = "\n\n".join((STATE_PROMPT, PERSONAL_PROMPT_HEADING.format(strategy=current["prompt"]),
-                           CASE_PROMPT, public_target_context(), NEGOTIATION_CONTEXT, VOTING_PROMPT))
+                           CASE_PROMPT, NEGOTIATION_CONTEXT, VOTING_PROMPT))
     user = [VOTING_TURN_TEXT.format(turn=turn_number, total=total_voters, threshold=majority_threshold),
             render_draft_treaty(state, levers_config, total_cost),
             render_voter_checklist(speaker, current["profile"], state, levers_config, total_cost)]
