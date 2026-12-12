@@ -1,4 +1,4 @@
-"""Offline Playwright browser QA checks against the local app with a mocked LLM."""
+﻿"""Offline Playwright browser QA checks against the local app with a mocked LLM."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -224,7 +224,7 @@ async def check_local_autofill_and_clean_ui(context, _provider_state):
 
     # Configure custom values on industrial_holding, then autofill ONLY city_administration.
     await autofill(page, [HOLDING])
-    await page.locator("#question-start_money").fill("135")
+    await page.locator("#question-comfort_money").fill("135")
     custom_note = "Сохранять рабочие места и прозрачный график реконструкции."
     await page.locator("#question-custom_instructions").fill(custom_note)
     await expect(page.locator("#settings-progress")).to_have_text("Анкеты: 1 / 5")
@@ -236,11 +236,11 @@ async def check_local_autofill_and_clean_ui(context, _provider_state):
 
     # Other roles were NOT overwritten, and values persist across reload.
     await page.locator(f'#roles-nav .role-link[data-role-id="{HOLDING}"]').click()
-    await expect(page.locator("#question-start_money")).to_have_value("135")
+    await expect(page.locator("#question-comfort_money")).to_have_value("135")
     await expect(page.locator("#question-custom_instructions")).to_have_value(custom_note)
     await page.reload()
     await expect(page.locator("#settings-progress")).to_have_text("Анкеты: 2 / 5")
-    await expect(page.locator("#question-start_money")).to_have_value("135")
+    await expect(page.locator("#question-comfort_money")).to_have_value("135")
     assert not put_requests, put_requests
 
     # Re-triggering autofill on an already filled role asks confirmation and resets ONLY that role.
@@ -252,14 +252,14 @@ async def check_local_autofill_and_clean_ui(context, _provider_state):
     await expect(dialog).to_be_visible()
     await dialog.locator('[value="cancel"]').click()
     await expect(dialog).to_be_hidden()
-    await expect(page.locator("#question-start_money")).to_have_value("135")
+    await expect(page.locator("#question-comfort_money")).to_have_value("135")
 
     await page.locator(f'[data-auto-role="{HOLDING}"]').click()
     await expect(dialog).to_be_visible()
     await dialog.locator('[value="confirm"]').click()
     await expect(dialog).to_be_hidden()
-    holding_default = str(draft["scenario"]["questionnaires"][HOLDING]["defaults"]["start_money"])
-    await expect(page.locator("#question-start_money")).to_have_value(holding_default)
+    holding_default = str(draft["scenario"]["questionnaires"][HOLDING]["defaults"]["comfort_money"])
+    await expect(page.locator("#question-comfort_money")).to_have_value(holding_default)
     await page.locator(f'#roles-nav .role-link[data-role-id="{ADMIN}"]').click()
     await expect(page.locator("#question-comfort_money")).to_have_value("15")
     assert not put_requests, put_requests
@@ -349,18 +349,18 @@ async def check_competing_starts(context, provider_state):
                                            (tab_b, "122", waiting_b, release_b)):
         await autofill(page, roles)
         await page.locator(f'#roles-nav .role-link[data-role-id="{HOLDING}"]').click()
-        await page.locator("#question-start_money").fill(amount)
+        await page.locator("#question-comfort_money").fill(amount)
         await page.route(start_url, hold_start(waiting, release))
 
     try:
         await tab_a.locator("#submit-settings-btn").click()
         await asyncio.wait_for(waiting_a.wait(), 10)
         saved_a = await snapshot(tab_a, path)
-        assert answers_by_role(saved_a)[HOLDING]["start_money"] == 121
+        assert answers_by_role(saved_a)[HOLDING]["comfort_money"] == 121
         await tab_b.locator("#submit-settings-btn").click()
         await asyncio.wait_for(waiting_b.wait(), 10)
         saved_b = await snapshot(tab_b, path)
-        assert answers_by_role(saved_b)[HOLDING]["start_money"] == 122
+        assert answers_by_role(saved_b)[HOLDING]["comfort_money"] == 122
 
         release_b.set()
         await expect(tab_b.locator("#debate-open-final")).to_be_visible()
@@ -380,12 +380,12 @@ async def check_competing_starts(context, provider_state):
         release_b.set()
 
     assert game["settings"]["setup_mode"] == "manual", game["settings"]["setup_mode"]
-    assert answers_by_role(game)[HOLDING]["start_money"] == 122
+    assert answers_by_role(game)[HOLDING]["comfort_money"] == 122
     return {
         "setup_mode": "manual",
         "stale_start": "SETTINGS_CHANGED",
         "winning_status": game["status"],
-        "winning_start_money": 122,
+        "winning_comfort_money": 122,
     }
 
 
@@ -531,3 +531,4 @@ async def run_browser_checks():
         finally:
             await browser.close()
     return results
+
