@@ -28,8 +28,6 @@ def build_strategy(role_id: str, answers: dict, own_conditions: list[dict], budg
         cap = min(answers["max_money"], 10) if water_supply else answers["max_money"]
         if water_supply:
             funding.append(STRATEGY_TEXT["water_reserve"])
-        if "start_money" in answers:
-            funding.append(STRATEGY_TEXT["start_money"].format(amount=amount(answers["start_money"])))
         comfort = answers["comfort_money"]
         funding.extend((
             STRATEGY_TEXT["comfort_money"].format(amount=amount(comfort)),
