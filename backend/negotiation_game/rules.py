@@ -125,7 +125,12 @@ def prepare_player_turn(answer: PlayerTurn, speaker: str, state: dict,
                  and candidate["levers"][lev["id"]] > 0)))
     limit = contribution_limit(player)
     if limit is not None and (player["contribution"] or 0) > limit:
-        raise ValueError(f"Взнос {speaker} превышает допустимый потолок {limit / 1_000_000:g} млн ₽.")
+        raise ValueError(
+            f"Взнос {speaker} превышает допустимый потолок {limit / 1_000_000:g} млн ₽ "
+            f"(потолок анкеты: {player['contribution_cap'] / 1_000_000:g} млн ₽; "
+            f"подвоз воды: {candidate['levers'].get('water_supply')}; "
+            f"затраты на условия: {player['spent_on_levers'] / 1_000_000:g} млн ₽)."
+        )
 
     return candidate, {"type": "ACTION", "message": answer.speech,
                        "target": target, "applied": applied, "status": "ok"}
