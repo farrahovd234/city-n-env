@@ -13,7 +13,7 @@ QUESTIONNAIRES = json.loads(Path(__file__).with_name("questionnaires.json").read
 MILLION = 1_000_000
 MAX_CUSTOM_INSTRUCTIONS = 6000
 
-FINANCIAL_FIELDS = {"start_money", "comfort_money", "max_money"}
+FINANCIAL_FIELDS = {"comfort_money", "max_money"}
 CONTRIBUTION_REQUIREMENTS = {
     "holding_demand": ("industrial_holding", "холдинга"),
     "region_demand": ("regional_government", "области"),
@@ -69,8 +69,6 @@ def questionnaire_answers(submitted: dict) -> tuple[dict, list]:
             cap = normalized["max_money"]
             if cap < normalized.get("comfort_money", 0):
                 reject([role_id, "max_money"], "Потолок взноса должен быть не ниже комфортного взноса.")
-            if normalized.get("start_money", 0) > cap:
-                reject([role_id, "start_money"], "Стартовый взнос не может превышать потолок.")
             if role_id == "city_administration" and normalized.get("water_supply") and cap > 10:
                 reject([role_id, "max_money"], "При подвозе воды допустимый взнос города — до 10 млн ₽.")
         answers[role_id] = normalized
