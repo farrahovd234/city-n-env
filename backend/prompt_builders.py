@@ -93,11 +93,10 @@ def build_discussion_messages(*, current: dict, history: list[dict], kind: str,
     system = "\n\n".join((STATE_PROMPT, PERSONAL_PROMPT_HEADING.format(strategy=personal_prompt),
                           CASE_PROMPT, NEGOTIATION_CONTEXT, instruction))
     lines = [DISCUSSION_TURN_TEXT.format(chair=chair, kind=kind)]
-    if kind in {"statement", "objection", "reply"}:
+    if kind == "objection":
         target = json.loads((Path(__file__).parent / "web_backend" / "state_obje.json").read_text(encoding="utf-8-sig"))
-        lines.append("Целевое состояние протокола:\n"
-                     + json.dumps({"funding_by_role_millions": target["funding_by_role_millions"],
-                                   "levers": target["levers"]}, ensure_ascii=False))
+        lines.append("Денежные ориентиры по плательщикам, млн ₽:\n"
+                     + json.dumps(target["funding_by_role_millions"], ensure_ascii=False))
     contract = ["Текущее состояние протокола перед этим ходом (зафиксированные значения):",
                 f"Смета проекта: {format_money(total_cost)}.", "Взносы сторон:"]
     contract.extend(f"- {name}: {format_money(player.get('contribution') or 0)}"
