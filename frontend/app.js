@@ -1512,6 +1512,9 @@
         card.append(element('h2', `${index + 1}. Доклад: ${this.roleName(report?.role_id)}`));
         if (cycle.report.justification_score != null) card.append(
           element('p', `Обоснование отклонений: ${cycle.report.justification_score} / 100. ${cycle.report.justification_reason || ''}`));
+        for (const comparison of cycle.report.comparisons || []) {
+          card.append(element('p', `${comparison.field}: предложено ${comparison.proposed} · цель ${comparison.target}`));
+        }
         for (const problem of cycle.report.problems) {
           card.append(element('h3', verdicts[problem.verdict] || problem.verdict),
             element('p', problem.reason));
@@ -1803,12 +1806,12 @@
           const button = element('button', null, 'source-link');
           button.type = 'button';
           button.setAttribute('aria-label', `${caption}. ${meta}`);
-          button.append(element('span', meta, 'source-meta'));
           if (showQuote) {
             const quote = publicText(reference.quote);
             button.setAttribute('aria-description', quote);
             button.append(element('span', quote, 'source-quote'));
           }
+          button.append(element('span', meta, 'source-meta'));
           button.append(element('span', caption, 'source-caption'));
           button.onclick = () => {
             history.pushState(null, '', '#journal-archive');
