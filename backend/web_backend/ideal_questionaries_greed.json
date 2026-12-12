@@ -1,0 +1,67 @@
+﻿{
+    "version":  1,
+    "scenario":  "city_n",
+    "meaning":  "Эталон жёсткой защиты интересов роли, отображается как Жадность; не является оценкой характера участника.",
+    "excluded_from_score":  [
+                                "max_money",
+                                "custom_instructions"
+                            ],
+    "roles":  {
+                  "city_administration":  {
+                                              "water_supply":  false,
+                                              "comfort_money":  0,
+                                              "max_money":  0,
+                                              "tariffs_freeze":  false,
+                                              "holding_demand":  "не менее 160–180 млн ₽",
+                                              "region_demand":  "не менее 70–90 млн ₽",
+                                              "guilt":  "holding",
+                                              "timeline":  48,
+                                              "custom_instructions":  ""
+                                          },
+                  "industrial_holding":  {
+                                             "comfort_money":  0,
+                                             "max_money":  0,
+                                             "plant_mode":  "100%",
+                                             "timeline":  48,
+                                             "tax_relief":  true,
+                                             "protest_moratorium":  true,
+                                             "guilt":  "city",
+                                             "custom_instructions":  ""
+                                         },
+                  "regional_government":  {
+                                              "comfort_money":  0,
+                                              "max_money":  0,
+                                              "guilt":  "holding",
+                                              "tax_relief":  false,
+                                              "holding_min":  "не менее 160 млн ₽",
+                                              "timeline":  48,
+                                              "custom_instructions":  ""
+                                          },
+                  "city_residents":  {
+                                         "tariffs_freeze":  true,
+                                         "water_supply":  true,
+                                         "open_sensors":  true,
+                                         "protest_moratorium":  false,
+                                         "timeline":  24,
+                                         "custom_instructions":  ""
+                                     },
+                  "environmental_ngo":  {
+                                            "open_sensors":  true,
+                                            "plant_mode":  "70%",
+                                            "timeline":  24,
+                                            "guilt":  "holding",
+                                            "custom_instructions":  ""
+                                        }
+              },
+    "notes":  {
+                  "guilt":  "Учитывается как субъективная цель роли.",
+                  "custom_instructions":  "Свободный текст не входит в автоматическое сравнение."
+              },
+    "field_weights":  {
+                          "comfort_money":  2.5,
+                          "timeline":  2
+                      },
+    "questionnaire_field_weights":  {
+                                        "max_money":  1.25
+                                    }
+}
