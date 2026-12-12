@@ -17,7 +17,6 @@ STRATEGY_TEXT = {
     "percent": " ({percent}% сметы)",
     "budget": "- Доступный бюджет роли: {budget} млн ₽.",
     "water_reserve": "- Из бюджета города 20 млн ₽ зарезервировано на подвоз питьевой воды (water_supply).",
-    "start_money": "- Стартовое предложение взноса (Раунд 1): {amount}.",
     "comfort_money": "- Комфортный целевой взнос: {amount}.",
     "max_money": "- ЖЕСТКИЙ ПОТОЛОК взноса (красная линия): не более {amount}.",
     "zero_money": "- Финансовый взнос в смету: 0 млн ₽.",
@@ -185,7 +184,7 @@ EXTENDED_TIMELINE_CONDITIONS = {
 }
 
 
-FINANCIAL_FIELDS = {"start_money", "comfort_money", "max_money"}
+FINANCIAL_FIELDS = {"comfort_money", "max_money"}
 CONTRIBUTION_REQUIREMENTS = {"holding_demand", "region_demand", "holding_min"}
 STANDARD_TIMELINE = 36
 
