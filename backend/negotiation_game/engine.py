@@ -142,7 +142,7 @@ def _get_default_settings() -> dict:
                 "aliases": ["вода", "водоснабжение", "питьевая_вода", "water", "water_supply"],
                 "type": "bool",
                 "owner": "Администрация города N",
-                "cost": 20_000_000.0,
+                "cost": 0.0,
                 "default": False,
                 "description": "Внебюджетная доставка чистой питьевой воды жителям моногорода до ввода сооружений",
             },
