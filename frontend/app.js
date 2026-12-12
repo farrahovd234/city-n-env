@@ -12,7 +12,6 @@
   };
   const voteLabels = { for: 'За', against: 'Против', abstain: 'Воздержался' };
   const fundingLabels = {
-    start_money: 'Первое предложение по взносу',
     comfort_money: 'Желаемый взнос',
     max_money: 'Потолок взноса',
   };
@@ -565,6 +564,10 @@
           id, settings.roles.find((role) => role.role_id === id)?.answers || {},
         ])),
       };
+      fetch('/api/v1/scenario/ideals', { cache: 'no-store' })
+        .then((response) => response.ok ? response.json() : null)
+        .then((ideals) => { this.questionnaireIdeals = ideals; this.renderSettingsScores(); })
+        .catch(() => this.renderSettingsScores());
       const selected = this.roles.find(({ id }) => this.draft.selectedRole === id);
       this.selectRole(selected?.id || this.roles[0].id);
     }
@@ -621,6 +624,67 @@
       form.replaceChildren(header);
       this.renderQuestions(form, roleId);
       this.renderSettingsNav();
+      this.renderSettingsScores();
+    }
+
+    renderSettingsScores() {
+      const panel = $('settings-scores');
+      if (!panel || !this.draft) return;
+      panel.replaceChildren(element('h2', 'Оценка анкеты'));
+      if (!this.questionnaireIdeals) {
+        panel.append(element('p', 'Загрузка эталонов…'));
+        return;
+      }
+      const roleId = this.selectedRole;
+      const answers = this.draft.answers[roleId] || {};
+      for (const [key, label] of [['greed', 'Жадность'], ['concession', 'Уступчивость']]) {
+        const ideal = this.questionnaireIdeals[key];
+        const excluded = new Set(ideal.excluded_from_score);
+        let weightedSum = 0;
+        let totalWeight = 0;
+        for (const question of this.questionnaires[roleId].fields) {
+          const field = question.id;
+          const target = ideal.roles[roleId][field];
+          const actual = answers[field];
+          if ((excluded.has(field) && field !== 'max_money') || target == null) continue;
+          const weight = ideal.questionnaire_field_weights?.[field] ?? ideal.field_weights?.[field] ?? 1;
+          totalWeight += weight;
+          if (actual === undefined || actual === '' || !validQuestionValue(question, actual)) continue;
+          let similarity;
+          if (field === 'guilt') {
+            if (roleId === 'regional_government') similarity = Number((actual === 'shared') === (target === 'shared'));
+            else {
+              const order = ['holding', 'shared', 'city'];
+              similarity = 1 - Math.abs(order.indexOf(actual) - order.indexOf(target)) / 2;
+            }
+          } else if (['holding_min', 'holding_demand', 'region_demand'].includes(field)) {
+            const amount = Number(actual.match(/\d+/)?.[0]);
+            const targetAmount = Number(target.match(/\d+/)?.[0]);
+            const choices = question.options.map(({ value }) => Number(value.match(/\d+/)?.[0]));
+            const span = Math.max(...choices) - Math.min(...choices);
+            similarity = span ? Math.max(0, 1 - Math.abs(amount - targetAmount) / span) : Number(actual === target);
+          } else if (field === 'comfort_money' || field === 'max_money') {
+            const limit = roleId === 'city_administration' && answers.water_supply
+              ? 10 : question.number_range.maximum;
+            const share = Math.max(0, Math.min(1, actual / limit));
+            similarity = key === 'greed' ? 1 - share : share;
+          } else if (question.number_range) {
+            const span = question.number_range.maximum - question.number_range.minimum;
+            similarity = span ? Math.max(0, 1 - Math.abs(actual - target) / span) : Number(actual === target);
+          } else similarity = Number(actual === target);
+          weightedSum += similarity * weight;
+        }
+        const value = totalWeight ? Math.round(1000 * weightedSum / totalWeight) / 10 : null;
+        const metric = element('div', null, `score-metric score-${key}`);
+        metric.append(element('span', label, 'score-label'));
+        metric.append(element('strong', value == null ? '—' : `${value} / 100`, 'score-value'));
+        const bar = element('div', null, 'score-track');
+        const fill = element('div', null, 'score-fill');
+        fill.style.width = `${value ?? 0}%`;
+        bar.append(fill);
+        metric.append(bar);
+        panel.append(metric);
+      }
     }
 
     renderSettingsNav() {
@@ -705,10 +769,33 @@
           || (roleId === 'city_administration' && question.id === 'water_supply');
         const group = funding ? budget : terms;
         const update = (answer) => {
+          const syncCeiling = (amount) => {
+            const input = document.getElementById('question-max_money');
+            const slider = input?.closest('.range-question')?.querySelector('input[type="range"]');
+            if (input) input.value = String(amount);
+            if (slider) {
+              slider.value = String(amount);
+              const min = Number(slider.min);
+              const max = Number(slider.max);
+              slider.style.setProperty('--fill', `${max === min ? 0 : (amount - min) / (max - min) * 100}%`);
+              slider.setAttribute('aria-valuetext', `${amount} млн ₽`);
+            }
+          };
+          if (question.id === 'max_money' && typeof answer === 'number'
+              && typeof answers.comfort_money === 'number' && answer < answers.comfort_money) {
+            answer = answers.comfort_money;
+            syncCeiling(answer);
+          }
           if (answer === undefined) delete answers[question.id];
           else answers[question.id] = answer;
+          if (question.id === 'comfort_money' && typeof answer === 'number'
+              && typeof answers.max_money === 'number' && answers.max_money < answer) {
+            answers.max_money = answer;
+            syncCeiling(answer);
+          }
           this.draft.mode = 'manual';
           this.renderSettingsNav();
+          this.renderSettingsScores();
         };
         if (question.number_range) {
           this.settingRange(group, question, value, update);
@@ -1144,7 +1231,72 @@
       $('stop-btn').hidden = !actions.includes('cancel');
 
       this.renderProtocol($('protocol-panel'));
+      this.renderScores();
+      this.renderDraftProtocol();
       this.renderVotes($('live-votes'));
+    }
+
+    renderScores() {
+      const panel = $('score-panel');
+      const scores = this.game.scores;
+      panel.replaceChildren();
+      panel.append(element('h2', 'Близость текущего договора к целям'));
+      if (!scores) {
+        panel.append(element('p', 'Оценки ещё не получены от сервера. Обновите образ game и начните новую партию.'));
+        return;
+      }
+      for (const role of this.roles) {
+        const row = element('div', null, 'score-row');
+        row.append(element('strong', role.name));
+        for (const [key, label] of [['greed', 'Жадность'], ['concession', 'Уступчивость']]) {
+          const value = (scores[role.id]?.[key] ?? scores[role.id]?.[key === 'greed' ? 'subj' : 'obj'])?.closeness;
+          const metric = element('div', null, `score-metric score-${key}`);
+          metric.append(element('span', label, 'score-label'));
+          const number = element('span', value == null ? '—' : String(value), 'score-value');
+          if (value != null) number.classList.add(value >= 75 ? 'score-high' : value >= 50 ? 'score-mid' : 'score-low');
+          metric.append(number);
+          const bar = element('div', null, 'score-track');
+          const fill = element('div', null, 'score-fill');
+          fill.style.width = `${Math.max(0, Math.min(100, value ?? 0))}%`;
+          bar.append(fill);
+          metric.append(bar);
+          row.append(metric);
+        }
+        panel.append(row);
+      }
+    }
+
+    renderDraftProtocol() {
+      const panel = $('draft-protocol-panel');
+      const protocol = this.game.draft_protocol;
+      panel.replaceChildren(element('h2', 'Текущий договор'));
+      if (!protocol) {
+        panel.append(element('p', 'Состояние договора ещё не получено.'));
+        return;
+      }
+      for (const item of protocol.items) {
+        if (item.item_id === 'project_funding') {
+          const total = item.funding.reduce((sum, row) => sum + row.amount_rub, 0);
+          const totalRow = element('p', `Взносы: ${formatNumber.format(total / 1_000_000)} млн ₽ из ${formatNumber.format(this.game.scenario.total_cost_rub / 1_000_000)} млн ₽`);
+          const totalDistance = this.game.draft_objective?.project_funding;
+          if (totalDistance != null) totalRow.classList.add(totalDistance === 0 ? 'contract-good' : totalDistance < 0.35 ? 'contract-mid' : 'contract-poor');
+          panel.append(totalRow);
+          for (const share of item.funding) {
+            const row = element('div', null, 'draft-protocol-row');
+            row.append(element('span', this.roleName(share.role_id)), element('strong', `${formatNumber.format(share.amount_rub / 1_000_000)} млн ₽`));
+            const distance = this.game.draft_objective?.[`funding:${share.role_id}`];
+            row.classList.add(distance == null ? 'contract-neutral' : distance === 0 ? 'contract-good' : distance < 0.35 ? 'contract-mid' : 'contract-poor');
+            panel.append(row);
+          }
+        } else {
+          const value = conditionValue(item.item_id, item.value);
+          const row = element('div', null, 'draft-protocol-row');
+          row.append(element('span', item.title), element('strong', value ?? '—'));
+          const distance = this.game.draft_objective?.[item.item_id];
+          row.classList.add(distance == null ? 'contract-neutral' : distance === 0 ? 'contract-good' : distance < 0.35 ? 'contract-mid' : 'contract-poor');
+          panel.append(row);
+        }
+      }
     }
 
     renderProtocol(container, withTitle = true) {
