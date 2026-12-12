@@ -1510,7 +1510,8 @@
         const report = this.game.messages.find((item) => item.message_id === cycle.report_id);
         const card = element('section', null, 'analysis-card');
         card.append(element('h2', `${index + 1}. Доклад: ${this.roleName(report?.role_id)}`));
-        if (!cycle.report.problems.length) card.append(element('p', 'Существенных проблем по данным кейса судья не нашёл.'));
+        if (cycle.report.justification_score != null) card.append(
+          element('p', `Обоснование отклонений: ${cycle.report.justification_score} / 100. ${cycle.report.justification_reason || ''}`));
         for (const problem of cycle.report.problems) {
           card.append(element('h3', verdicts[problem.verdict] || problem.verdict),
             element('p', problem.reason));
@@ -1533,6 +1534,7 @@
           const item = element('div', null, 'judge-objection');
           item.append(element('h4', `${this.roleName(message?.role_id)} — ${verdicts[review.verdict] || review.verdict}`),
             element('p', review.reason));
+          if (review.quality_score != null) item.append(element('p', `Качество замечания: ${review.quality_score} / 100`));
           for (const sentenceId of review.objection_sentence_ids || []) {
             const sentence = cycle.objection_sentences?.[review.message_id]?.[sentenceId - 1];
             if (sentence) this.appendAnalysisEvidence(item,
