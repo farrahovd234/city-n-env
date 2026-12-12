@@ -1,6 +1,7 @@
 """FastAPI entry point for the City N negotiation game."""
 
 from contextlib import asynccontextmanager
+import json
 import os
 from pathlib import Path
 
@@ -61,6 +62,12 @@ def create_app(*, runs_dir=None, model_factory=None, images=None, embedding_base
     @app.get("/api/v1/scenario")
     async def scenario():
         return public_scenario(options)
+
+    @app.get("/api/v1/scenario/ideals")
+    async def scenario_ideals():
+        root = Path(__file__).parent
+        return {key: json.loads((root / f"ideal_questionaries_{key}.json").read_text(encoding="utf-8-sig"))
+                for key in ("greed", "concession")}
 
     @app.get("/api/v1/illustrations/{outcome_id}.png", include_in_schema=False)
     async def get_illustration(outcome_id: str):
