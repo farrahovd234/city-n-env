@@ -60,7 +60,7 @@ def questionnaire_review(state: dict, role_id: str, answers: dict) -> Questionna
         water = ("В проекте закрепили подвоз, который жители отметили обязательным условием."
                  if agreed("water_supply") else
                  "Жители выбрали обязательный подвоз, а в проекте протокола он отсутствовал.")
-        recommend("water_supply", True, water + " Если включите подвоз, укажите комфортный взнос и потолок до 10 млн ₽.")
+        recommend("water_supply", True, water)
     elif role_id == "industrial_holding":
         if (all_answers.get("environmental_ngo") or {}).get("plant_mode") == "70%":
             recommend("plant_mode", "70%", "НКО выбрала требование о снижении мощности до 70%. "
@@ -104,8 +104,6 @@ def questionnaire_review(state: dict, role_id: str, answers: dict) -> Questionna
     if gap and funding and "max_money" in answers:
         field_id = "comfort_money"
         cap = answers["max_money"]
-        if role_id == "city_administration" and agreed("water_supply"):
-            cap = min(cap, 10)
         amount = min(cap, ceil((funding.get(role_id, 0) + gap) / MILLION))
         if amount > answers[field_id] and not (role_id == "city_administration" and items):
             recommend(field_id, amount, "В проекте остался дефицит. Выберите этот взнос, если готовы "
