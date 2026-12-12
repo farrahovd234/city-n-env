@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "scenario": "city_n",
+  "meaning": "Целевые значения состояния договора для цветовой индикации; не используются в шкалах Жадность и Уступчивость.",
+  "funding_target_millions": 270,
+  "funding_by_role_millions": {
+    "city_administration": 10,
+    "industrial_holding": 170,
+    "regional_government": 90,
+    "city_residents": 0,
+    "environmental_ngo": 0
+  },
+  "levers": {
+    "guilt": null,
+    "plant_mode": "70%",
+    "timeline": 24,
+    "tariffs_freeze": true,
+    "tax_relief": null,
+    "open_sensors": true,
+    "protest_moratorium": false,
+    "water_supply": true
+  },
+  "notes": {
+    "guilt": "Нейтрально до расследования.",
+    "tax_relief": "Нейтрально без оценки цены льгот и связанного взноса.",
+    "funding": "Плановые взносы суммарно покрывают смету 270 млн ₽."
+  }
+}
