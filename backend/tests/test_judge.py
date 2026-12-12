@@ -97,9 +97,10 @@ class JudgeStructure(unittest.TestCase):
     def test_discussion_cycles_use_reports_and_four_listeners(self):
         cycles = discussion_cycles(messages())
         self.assertEqual(len(cycles), 5)
-        self.assertEqual([len(objections) for _, objections in cycles], [4] * 5)
+        self.assertEqual([len(objections) for _, objections, _ in cycles], [4] * 5)
         self.assertEqual(cycles[0][0]["message_id"], "1")
         self.assertEqual([item["message_id"] for item in cycles[0][1]], ["2", "3", "4", "5"])
+        self.assertEqual(cycles[0][2]["message_id"], "6")
 
     def test_judge_result_survives_session_reload(self):
         with TemporaryDirectory() as directory:
@@ -122,8 +123,10 @@ class JudgeAPI(unittest.IsolatedAsyncioTestCase):
                 calls.append((schema, payload))
                 self_test.assertNotIn("strategy", payload)
                 self_test.assertTrue(payload["case"].startswith("[1] "))
+                self_test.assertEqual(payload["reply"]["message_id"], "6" if payload["report_id"] == "1" else str(int(payload["report_id"]) + 5))
                 if schema == "ReportReview":
                     self_test.assertNotIn("objections", payload)
+                    self_test.assertEqual(len(payload["questions"]), 4)
                     return SimpleNamespace(content=json.dumps({"problems": []}))
                 self_test.assertIn("fixed_problems", payload)
                 reviews = [{"message_id": item["message_id"], "verdict": "valid_question",
