@@ -69,7 +69,5 @@ def questionnaire_answers(submitted: dict) -> tuple[dict, list]:
             cap = normalized["max_money"]
             if cap < normalized.get("comfort_money", 0):
                 reject([role_id, "max_money"], "Потолок взноса должен быть не ниже комфортного взноса.")
-            if role_id == "city_administration" and normalized.get("water_supply") and cap > 10:
-                reject([role_id, "max_money"], "При подвозе воды допустимый взнос города — до 10 млн ₽.")
         answers[role_id] = normalized
     return answers, errors
