@@ -417,7 +417,7 @@ class NegotiationEngine:
             if "contribution_cap_rub" in role:
                 state["players"][name]["contribution_cap"] = role["contribution_cap_rub"]
             answer = PlayerTurn(speech="Начальные настройки", vote=None,
-                                own_contribution_millions=role["pledged_rub"] / 1_000_000,
+                                own_contribution_millions=None,
                                 own_levers=role["conditions"], addressed_to=None)
             state, _ = prepare_player_turn(answer, name, state, levers_config, total_cost)
 
