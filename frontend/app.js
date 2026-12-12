@@ -664,8 +664,7 @@
             const span = Math.max(...choices) - Math.min(...choices);
             similarity = span ? Math.max(0, 1 - Math.abs(amount - targetAmount) / span) : Number(actual === target);
           } else if (field === 'comfort_money' || field === 'max_money') {
-            const limit = roleId === 'city_administration' && answers.water_supply
-              ? 10 : question.number_range.maximum;
+            const limit = question.number_range.maximum;
             const share = Math.max(0, Math.min(1, actual / limit));
             similarity = key === 'greed' ? 1 - share : share;
           } else if (question.number_range) {
