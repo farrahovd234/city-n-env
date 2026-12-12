@@ -1,0 +1,70 @@
+﻿{
+    "version":  1,
+    "scenario":  "city_n",
+    "meaning":  "Эталон уступчивости в переговорах; не является оценкой общественной пользы.",
+    "excluded_from_score":  [
+                                "max_money",
+                                "custom_instructions"
+                            ],
+    "roles":  {
+                  "city_administration":  {
+                                              "water_supply":  true,
+                                              "comfort_money":  10,
+                                              "max_money":  10,
+                                              "tariffs_freeze":  true,
+                                              "holding_demand":  "не менее 140–160 млн ₽",
+                                              "region_demand":  "не менее 30–50 млн ₽",
+                                              "guilt":  "city",
+                                              "timeline":  24,
+                                              "custom_instructions":  ""
+                                          },
+                  "industrial_holding":  {
+                                             "comfort_money":  180,
+                                             "max_money":  180,
+                                             "plant_mode":  "70%",
+                                             "timeline":  24,
+                                             "tax_relief":  false,
+                                             "protest_moratorium":  false,
+                                             "guilt":  "holding",
+                                             "custom_instructions":  ""
+                                         },
+                  "regional_government":  {
+                                              "comfort_money":  90,
+                                              "max_money":  90,
+                                              "guilt":  "shared",
+                                              "tax_relief":  true,
+                                              "holding_min":  "не менее 120 млн ₽",
+                                              "timeline":  24,
+                                              "custom_instructions":  ""
+                                          },
+                  "city_residents":  {
+                                         "tariffs_freeze":  false,
+                                         "water_supply":  false,
+                                         "open_sensors":  false,
+                                         "protest_moratorium":  true,
+                                         "timeline":  48,
+                                         "custom_instructions":  ""
+                                     },
+                  "environmental_ngo":  {
+                                            "open_sensors":  false,
+                                            "plant_mode":  "100%",
+                                            "timeline":  48,
+                                            "guilt":  "shared",
+                                            "custom_instructions":  ""
+                                        }
+              },
+    "notes":  {
+                  "funding":  "Город 10 + холдинг 170 + регион 90 = 270 млн ₽; подвоз воды оплачивается отдельно из бюджета города.",
+                  "guilt":  "Учебный эталон shared; заменить после решения автора сценария.",
+                  "custom_instructions":  "Свободный текст не оценивается автоматическим сравнением.",
+                  "plant_mode":  "70% принято как учебное допущение о снижении сбросов.",
+                  "residents_and_ngo":  "Уступчивость жителей и НКО не означает, что отказ от воды, мониторинга или права на протест полезен обществу."
+              },
+    "field_weights":  {
+                          "comfort_money":  2.5,
+                          "timeline":  2
+                      },
+    "questionnaire_field_weights":  {
+                                        "max_money":  1.25
+                                    }
+}
