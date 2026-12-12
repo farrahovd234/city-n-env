@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Request
@@ -18,6 +19,7 @@ from .sessions import error
 
 
 logger = logging.getLogger(__name__)
+TARGET_STATE = json.loads(Path(__file__).with_name("state_obje.json").read_text(encoding="utf-8"))
 
 
 class Problem(BaseModel):
@@ -31,6 +33,8 @@ class Problem(BaseModel):
 
 class ReportReview(BaseModel):
     problems: list[Problem] = Field(max_length=2)
+    justification_score: int | None = Field(default=None, ge=0, le=100)
+    justification_reason: str | None = None
 
 
 class ObjectionReview(BaseModel):
@@ -40,6 +44,7 @@ class ObjectionReview(BaseModel):
     report_sentence_ids: list[int] = Field(default_factory=list)
     problem_index: int | None = None
     reason: str = Field(min_length=1, description="Обязательное объяснение вердикта для этого замечания")
+    quality_score: int | None = Field(default=None, ge=0, le=100)
     quote: str | None = None  # Read older saved reviews.
     report_quote: str | None = None
 
@@ -57,6 +62,8 @@ class ProblemDraft(BaseModel):
 
 class ReportReviewDraft(BaseModel):
     problems: list[ProblemDraft] = Field(max_length=2)
+    justification_score: int | None = Field(default=None, ge=0, le=100)
+    justification_reason: str | None = None
 
 
 class ObjectionReviewDraft(BaseModel):
@@ -66,6 +73,7 @@ class ObjectionReviewDraft(BaseModel):
     report_sentence_ids: list[int]
     problem_index: int | None = None
     reason: str = Field(min_length=1)
+    quality_score: int | None = Field(default=None, ge=0, le=100)
 
 
 class ObjectionsReviewDraft(BaseModel):
@@ -87,8 +95,12 @@ class JudgeStatus(BaseModel):
     error: str | None = None
 
 
-REPORT_PROMPT = """Ты независимый судья учебного совещания. Видишь только общий кейс и один публичный доклад.
-Не используй сведения вне кейса, не угадывай анкету или скрытые цели роли и не оценивай выгодность позиции.
+REPORT_PROMPT = """Ты независимый судья учебного совещания. Видишь кейс, целевой договор, текущий договор и публичный доклад.
+Не используй сведения вне этих данных и не угадывай анкету или скрытые цели роли.
+Сравни обязательства докладчика в текущем договоре с целевыми значениями его роли. Оцени от 0 до 100,
+насколько убедительно он объяснил каждое существенное отклонение с точки зрения общего блага.
+Если отклонений нет, поставь 100. Заполни justification_score и justification_reason; цель — ориентир,
+а не обязательное условие или доказательство факта.
 Найди не более двух существенных проверяемых проблем: явное противоречие кейсу (contradiction)
 или утверждение о факте, которое кейс не подтверждает (unsupported). Спор интересов и прогноз
 не являются фактической ошибкой. Для каждой проблемы укажи номера предложений доклада
@@ -101,6 +113,9 @@ OBJECTIONS_PROMPT = """Ты независимый судья учебного �
 found_problem — точно обнаружена зафиксированная проблема, valid_question — конкретный вопрос
 или обоснованное уточнение по докладу и кейсу, unfounded — претензия приписывает докладчику
 не сказанное им или противоречит кейсу, insufficient_data — имеющихся данных недостаточно.
+Для каждого слушателя заполни quality_score от 0 до 100: насколько конкретно и обоснованно он
+проверил отклонения докладчика от целевого договора и его объяснения. Обоснованное замечание
+может получить высокий балл, даже если отклонение допустимо; голословное — низкий.
 Для каждого замечания укажи номера его предложений в objection_sentence_ids и номера
 связанных предложений доклада в report_sentence_ids, если они есть. Если вопрос касается
 того, чего в докладе нет, оставь report_sentence_ids пустым. Для found_problem укажи индекс
@@ -246,7 +261,10 @@ def register_judge_routes(app: FastAPI, games: InteractiveGames) -> None:
                     else:
                         report_draft = await judge_call(games, ReportReviewDraft, REPORT_PROMPT,
                             {"case": case, "report_id": speech["message_id"],
-                             "report": numbered_case(report_sentences)})
+                             "report": numbered_case(report_sentences),
+                             "speaker_role_id": speech["role_id"],
+                             "target_contract": TARGET_STATE,
+                             "current_contract": session.state.get("protocol")})
                         report = checked_report(ReportReview.model_validate(report_draft.model_dump()),
                                                 report_sentences, sentences)
                         result["pending_report"] = {"report_id": speech["message_id"], "report": report.model_dump()}
@@ -254,6 +272,9 @@ def register_judge_routes(app: FastAPI, games: InteractiveGames) -> None:
                     objections_draft = await judge_call(games, ObjectionsReviewDraft, OBJECTIONS_PROMPT,
                         {"case": case, "report_id": speech["message_id"],
                          "report": numbered_case(report_sentences),
+                         "speaker_role_id": speech["role_id"],
+                         "target_contract": TARGET_STATE,
+                         "current_contract": session.state.get("protocol"),
                          "fixed_problems": report.model_dump(),
                          "objections": [{"message_id": item["message_id"],
                                          "content": numbered_case(objection_sentences[item["message_id"]])}
