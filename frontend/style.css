@@ -5,6 +5,23 @@
 
 @charset "UTF-8";
 
+@font-face {
+  font-family: "Onest Debate";
+  src: url("assets/fonts/onest-cyrillic.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0400-052F, U+2116;
+}
+
+@font-face {
+  font-family: "Onest Debate";
+  src: url("assets/fonts/onest-latin.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 :root {
   color-scheme: light;
   --bg: #ffffff;
@@ -141,6 +158,42 @@ a {
   overflow: hidden;
 }
 
+.screen-frame:has(.screen-view[data-screen-view="debate"].active) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+}
+.screen-frame:has(.screen-view[data-screen-view="settings"].active) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.screen-frame:has(.screen-view[data-screen-view="debate"].active) .info-col { grid-column: 2; }
+.screen-frame:has(.screen-view[data-screen-view="debate"].active) .menu-col { grid-column: 3; }
+.menu-view[data-menu-view="debate"] .score-panel {
+  position: fixed;
+  top: 40px;
+  left: 40px;
+  width: calc((100vw - 128px) / 3);
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+}
+.menu-view[data-menu-view="debate"] .debate-dashboard { display: block; }
+
+.menu-view[data-menu-view="debate"] .menu-title {
+  position: static;
+  margin: 0 0 16px;
+}
+
+.menu-view[data-menu-view="debate"] .menu-grid {
+  position: static;
+  max-height: none;
+  overflow: visible;
+}
+
+.menu-view[data-menu-view="debate"] {
+  height: 100%;
+  overflow-y: auto;
+}
+.menu-view[data-menu-view="debate"].active { animation: none; }
+
 /* Левые 70% (информация) */
 .info-col {
   grid-column: 1;
@@ -219,9 +272,13 @@ a {
 }
 
 .screen-view[data-screen-view="debate"]:not([hidden]) {
+  flex-shrink: 0;
+  height: max-content;
   min-height: 100%;
   display: flex;
   flex-direction: column;
+  border: 1px solid #bfc4c8;
+  padding: 18px;
 }
 
 .menu-view {
@@ -789,12 +846,13 @@ a {
    ========================================================================== */
 .questionnaire {
   width: 100%;
-  padding-bottom: 56px;
+  border: 1px solid #bfc4c8;
+  padding: 18px 18px 56px;
 }
 
-.questionnaire-heading,
-.questionnaire-section {
-  animation: viewEnter 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+.menu-view[data-menu-view="settings"] .menu-grid {
+  border: 1px solid #bfc4c8;
+  padding: 18px;
 }
 
 .questionnaire-heading {
@@ -1134,11 +1192,60 @@ input[type="checkbox"] {
    ЭКРАН 4: DEBATE (Лента реплик снизу вверх + протокол и голосование)
    ========================================================================== */
 .debate-stage {
-  min-height: 100%;
   display: flex;
   flex-direction: column;
   gap: 28px;
-  padding-bottom: 24px;
+}
+
+.debate-dashboard { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; margin-bottom: 18px; }
+.debate-dashboard > section { min-width: 0; margin-bottom: 0; border-radius: 0; background: transparent; border-color: #bfc4c8; }
+
+.score-panel {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid #d5d9de;
+  border-radius: 8px;
+  margin-bottom: 20px;
+  background: #f8fafb;
+}
+
+.score-panel[hidden] { display: none; }
+.score-panel h2 { margin: 0 0 4px; font-size: 1rem; }
+.score-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 12px; padding-top: 9px; border-top: 1px solid #dfe3e7; }
+.score-row strong { grid-column: 1 / -1; }
+.score-metric { display: grid; gap: 3px; min-width: 0; }
+.score-label { font-size: .95rem; font-weight: 700; color: #000; }
+.score-value { font-size: 1.65rem; font-weight: 750; line-height: 1; font-variant-numeric: tabular-nums; }
+.score-high { color: #16704b; }
+.score-mid { color: #a45b0a; }
+.score-low { color: #a73535; }
+.score-track { height: 6px; border-radius: 6px; background: #dce2e6; overflow: hidden; }
+.score-fill { height: 100%; background: currentColor; }
+.score-greed { color: #8056aa; }
+.score-concession { color: #2764a5; }
+.draft-protocol-panel p.contract-good { color: #16704b; }
+.draft-protocol-panel p.contract-mid { color: #a45b0a; }
+.draft-protocol-panel p.contract-poor { color: #a73535; }
+.settings-scores { position: absolute; top: 0; left: 0; width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 14px; border: 1px solid #bfc4c8; }
+.settings-scores h2 { grid-column: 1 / -1; margin: 0; font-size: 1rem; }
+.settings-scores p { grid-column: 1 / -1; }
+.settings-scores .score-value { font-size: 2rem; }
+
+.draft-protocol-panel { padding: 14px 16px; border: 1px solid #d5d9de; border-radius: 8px; margin-bottom: 18px; font-size: .83rem; }
+.draft-protocol-panel h2 { margin: 0 0 8px; font-size: 1rem; }
+.draft-protocol-panel p { margin: 0 0 8px; font-weight: 700; }
+.draft-protocol-row { display: grid; gap: 3px; padding: 7px 0; border-top: 1px solid #e8ebee; }
+.draft-protocol-row strong { font-size: 1.18rem; font-variant-numeric: tabular-nums; }
+.contract-good strong { color: #16704b; }
+.contract-mid strong { color: #a45b0a; }
+.contract-poor strong { color: #a73535; }
+.contract-neutral strong { color: #69727a; }
+.menu-view[data-menu-view="debate"] .menu-grid.menu-grid-single .menu-link,
+.menu-view[data-menu-view="debate"] .menu-grid.menu-grid-single .menu-btn { font-size: 1rem; line-height: 1.4; padding: 6px 0; }
+
+@media (max-width: 1200px) {
+  .debate-dashboard { grid-template-columns: minmax(0, 1fr); }
 }
 
 #live-journal > #journal-content {
@@ -1230,15 +1337,19 @@ input[type="checkbox"] {
 }
 
 .speech-text {
-  font-family: var(--font);
-  font-size: var(--text-body);
-  font-weight: 400;
-  line-height: 24px;
+  font-family: "Onest Debate", var(--font);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.55;
   letter-spacing: 0.01em;
   color: var(--ink);
   white-space: pre-wrap;
   word-break: break-word;
-  max-width: 72ch;
+  width: 100%;
+  max-width: none;
+  text-align: justify;
+  text-align-last: left;
+  hyphens: auto;
 }
 
 .speech-changes {
@@ -2071,6 +2182,21 @@ input[type="checkbox"] {
 }
 
 @media (max-width: 860px) {
+  .screen-frame:has(.screen-view[data-screen-view="settings"].active) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settings-scores { position: static; margin-bottom: 20px; }
+  .screen-frame:has(.screen-view[data-screen-view="debate"].active) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .screen-frame:has(.screen-view[data-screen-view="debate"].active) .info-col,
+  .screen-frame:has(.screen-view[data-screen-view="debate"].active) .menu-col { grid-column: auto; }
+  .menu-view[data-menu-view="debate"] .score-panel {
+    position: static;
+    width: auto;
+    max-height: none;
+    overflow: visible;
+  }
   .screen-wrapper {
     height: auto;
     min-height: 100%;
