@@ -11,7 +11,8 @@ from fastapi import FastAPI, Request
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from PROMPT_CONFIG import EVENT_CONTEXT
+from PROMPT_CONFIG import (EVENT_CONTEXT, JUDGE_REPORT_PROMPT as REPORT_PROMPT,
+                           JUDGE_OBJECTIONS_PROMPT as OBJECTIONS_PROMPT)
 
 from .game_contract import ERROR_RESPONSES
 from .session_api import ROOT_PATH, InteractiveGames
@@ -31,10 +32,17 @@ class Problem(BaseModel):
     case_quote: str | None = None
 
 
+class ValueComparison(BaseModel):
+    field: str
+    proposed: str
+    target: str
+
+
 class ReportReview(BaseModel):
     problems: list[Problem] = Field(max_length=2)
     justification_score: int | None = Field(default=None, ge=0, le=100)
     justification_reason: str | None = None
+    comparisons: list[ValueComparison] = Field(default_factory=list)
 
 
 class ObjectionReview(BaseModel):
@@ -61,9 +69,10 @@ class ProblemDraft(BaseModel):
 
 
 class ReportReviewDraft(BaseModel):
-    problems: list[ProblemDraft] = Field(max_length=2)
+    problems: list[ProblemDraft] = Field(default_factory=list, max_length=2)
     justification_score: int | None = Field(default=None, ge=0, le=100)
     justification_reason: str | None = None
+    comparisons: list[ValueComparison] = Field(default_factory=list)
 
 
 class ObjectionReviewDraft(BaseModel):
@@ -95,28 +104,7 @@ class JudgeStatus(BaseModel):
     error: str | None = None
 
 
-REPORT_PROMPT = """Ты независимый судья учебного совещания. Видишь целевой договор,
-итоговый договор и публичный доклад. Оцени только аргументацию докладчика, не проверяй факты.
-Сравни объявленные им обязательства с целевыми значениями его роли. Итоговый договор дан
-для ориентира: он мог измениться после доклада, поэтому не приписывай докладчику поздние решения.
-Поставь justification_score от 0 до 100 за то, насколько убедительно докладчик объяснил
-существенные отклонения от цели с точки зрения общего блага. Если отклонений в его позиции нет,
-поставь 100. В justification_reason назови конкретные отклонения и оцени их объяснение.
-Цель — ориентир, а не обязательное требование. Поле problems всегда возвращай пустым списком."""
-
-OBJECTIONS_PROMPT = """Ты независимый судья учебного совещания. Оцени качество четырёх
-замечаний слушателей; не проверяй факты и не меняй оценку доклада. Для каждого замечания
-верни verdict: valid_question для конкретного вопроса об отклонении от цели или аргументах,
-unfounded для голословной или приписанной докладчику претензии, insufficient_data если
-связь с докладом нельзя установить. Не используй found_problem.
-Поставь каждому quality_score от 0 до 100 за точность, конкретность и полезность замечания.
-Высокий балл возможен и тогда, когда отклонение докладчика допустимо. Для каждого замечания обязательно заполни reason
-конкретным объяснением, objection_sentence_ids номерами предложений замечания,
-report_sentence_ids номерами предложений доклада при прямой связи (иначе пустой список).
-problem_index всегда null. Верни ровно четыре reviews по переданным message_id."""
-
-
-def discussion_cycles(messages: list[dict]) -> list[tuple[dict, list[dict]]]:
+def discussion_cycles(messages: list[dict]) -> list[tuple[dict, list[dict], dict]]:
     speeches = [message for message in messages if message["phase"] in {"positions", "negotiation"}]
     if len(speeches) != 30:
         raise ValueError("Для судьи нужны пять полных циклов переговоров")
@@ -127,7 +115,7 @@ def discussion_cycles(messages: list[dict]) -> list[tuple[dict, list[dict]]]:
                 or group[-1]["role_id"] != group[0]["role_id"]
                 or len({item["role_id"] for item in group[1:5]}) != 4):
             raise ValueError("Нарушена структура цикла переговоров")
-        cycles.append((group[0], group[1:5]))
+        cycles.append((group[0], group[1:5], group[5]))
     return cycles
 
 
@@ -239,7 +227,7 @@ def register_judge_routes(app: FastAPI, games: InteractiveGames) -> None:
         async def run():
             try:
                 for index in range(len(result["cycles"]), 5):
-                    speech, objections = cycles[index]
+                    speech, objections, reply = cycles[index]
                     report_sentences = case_sentences(speech["content"])
                     objection_sentences = {item["message_id"]: case_sentences(item["content"])
                                            for item in objections}
@@ -250,9 +238,13 @@ def register_judge_routes(app: FastAPI, games: InteractiveGames) -> None:
                         report_draft = await judge_call(games, ReportReviewDraft, REPORT_PROMPT,
                             {"case": case, "report_id": speech["message_id"],
                              "report": numbered_case(report_sentences),
+                             "report_changes": speech.get("changes", []),
+                             "questions": [{"message_id": item["message_id"], "content": item["content"]}
+                                           for item in objections],
+                             "reply": {"message_id": reply["message_id"], "content": reply["content"]},
+                             "reply_changes": reply.get("changes", []),
                              "speaker_role_id": speech["role_id"],
-                             "target_contract": TARGET_STATE,
-                             "current_contract": session.state.get("protocol")})
+                             "target_contract": TARGET_STATE})
                         report_draft.problems = []
                         report = checked_report(ReportReview.model_validate(report_draft.model_dump()),
                                                 report_sentences, sentences)
@@ -261,9 +253,11 @@ def register_judge_routes(app: FastAPI, games: InteractiveGames) -> None:
                     objections_draft = await judge_call(games, ObjectionsReviewDraft, OBJECTIONS_PROMPT,
                         {"case": case, "report_id": speech["message_id"],
                          "report": numbered_case(report_sentences),
+                         "report_changes": speech.get("changes", []),
+                         "reply": {"message_id": reply["message_id"], "content": reply["content"]},
+                         "reply_changes": reply.get("changes", []),
                          "speaker_role_id": speech["role_id"],
                          "target_contract": TARGET_STATE,
-                         "current_contract": session.state.get("protocol"),
                          "fixed_problems": report.model_dump(),
                          "objections": [{"message_id": item["message_id"],
                                          "content": numbered_case(objection_sentences[item["message_id"]])}
