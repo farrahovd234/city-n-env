@@ -102,7 +102,7 @@ def questionnaire_review(state: dict, role_id: str, answers: dict) -> Questionna
                       "Выберите 70%, если для НКО важно ограничить производство до запуска очистных.")
 
     if gap and funding and "max_money" in answers:
-        field_id = "start_money" if "start_money" in answers else "comfort_money"
+        field_id = "comfort_money"
         cap = answers["max_money"]
         if role_id == "city_administration" and agreed("water_supply"):
             cap = min(cap, 10)
