@@ -165,10 +165,13 @@ class ActionPermissions(unittest.TestCase):
         objection = build_discussion_messages(current=current, history=[], kind="objection", chair="Холдинг", **context)
         reply = build_discussion_messages(current=current, history=[], kind="reply", chair="Город",
                                           objections=[{"speaker": "Жители", "command": "Кто доставит воду?"}], **context)
-        self.assertIn("собственные\nобязательства", statement[0].content)
+        self.assertIn("собственные условия", statement[0].content)
         self.assertNotIn("четыре замечания", statement[0].content)
-        self.assertIn("одно конкретное", objection[0].content)
-        self.assertIn("автора каждого замечания", reply[0].content)
+        self.assertIn("которое докладчик предложил", objection[0].content)
+        self.assertIn("funding_by_role_millions", objection[1].content)
+        self.assertIn("funding_by_role_millions", statement[1].content)
+        self.assertIn("funding_by_role_millions", reply[1].content)
+        self.assertIn("Назови каждого автора", reply[0].content)
         self.assertIn("Жители: Кто доставит воду?", reply[1].content)
 
     def test_questionnaire_strategy_uses_prompt_config(self):
