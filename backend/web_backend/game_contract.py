@@ -227,6 +227,9 @@ class GameSnapshot(BaseModel):
     vote_summary: VoteSummary | None
     result: Projection | None
     error: ApiError | None
+    scores: dict[str, dict[str, dict]] | None = None
+    draft_protocol: GameProtocol | None = None
+    draft_objective: dict[str, float] | None = None
 
 
 class MessageCreated(BaseModel):
@@ -237,7 +240,7 @@ class MessageCreated(BaseModel):
 
 class StateChanged(BaseModel):
     event_id: int
-    type: Literal["settings.saved", "phase.changed", "turn.started", "pause.changed",
+    type: Literal["settings.saved", "phase.changed", "turn.started", "pause.changed", "scores.changed",
                   "vote.closed", "game.completed", "game.cancelled", "game.failed"]
     payload: dict
 
@@ -304,7 +307,7 @@ def validate_setup_settings(settings: SetupSettings) -> tuple[dict, list]:
         conditions = {lever["id"]: (values[lever["id"]] if lever["id"] not in CONDITIONAL_COMMITMENTS
                                     else lever["default"]) for lever in levers}
         roles.append({"role_id": role_id, "answers": values,
-                      "conditions": conditions, "pledged_rub": values.get("start_money", 0) * MILLION,
+                      "conditions": conditions, "pledged_rub": 0,
                       "strategy": build_strategy(role_id, values, levers, role["budget_millions"], QUESTIONNAIRES[role_id]),
                       "spent_on_conditions_rub": spent_on_conditions(levers, conditions)})
     return {"setup_mode": settings.mode, "roles": roles}, []
