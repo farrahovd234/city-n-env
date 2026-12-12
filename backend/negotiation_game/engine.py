@@ -289,6 +289,7 @@ class NegotiationEngine:
             "messages": [{"role": message.type, "content": str(message.content)} for message in messages],
         }
         self._debug_calls.append(call)
+        #print("PROMPT",messages)
         async with getattr(self, "model_request_lock", None) or nullcontext():
             return await self._request_model(current, phase, turn, messages, call)
 
@@ -442,6 +443,13 @@ class NegotiationEngine:
                     chair=chair["name"], state=state, levers_config=levers_config,
                     total_cost=total_cost, objections=objections)
                 if kind == "objection":
+                    logger.warning(
+                        "Контекст слушателя: ход=%s, слушатель=%s, докладчик=%s, "
+                        "предыдущих_вопросов=%s, сообщения=%s",
+                        turn_counter, speaker, chair["name"], len(objections),
+                        json.dumps([{"role": message.type, "content": str(message.content)}
+                                    for message in messages], ensure_ascii=False),
+                    )
                     speech, action = await self._listener_turn(current, turn_counter, messages)
                     answer = None
                 else:
