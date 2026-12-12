@@ -120,7 +120,8 @@ class GameSession:
                  "expires_at": (now() + SESSION_TTL).isoformat(), "last_event_id": 0,
                  "scenario": scenario_contract(options), "settings": default_settings(), "current_role_id": None,
                  "messages": [], "protocol": None, "forecast": None,
-                 "protocol_status": "pending", "vote_summary": None, "result": None, "error": None}
+                 "protocol_status": "pending", "vote_summary": None, "result": None, "error": None,
+                 "scores": None, "draft_protocol": None, "draft_objective": None}
         session = cls(store, {"snapshot": state, "owner": owner, "events": [], "commands": {}, "settings_saved": False,
                               "result_input": None}, images, options=options)
         session.save()
@@ -214,7 +215,7 @@ class GameSession:
         self.emit("turn.started", {"role_id": role_id, "turn_id": str(turn)})
         self.save()
 
-    def record_history(self, history):
+    def record_history(self, history, current_state=None):
         phase = self.state["phase"]
         if phase not in SPEECH_PHASES or self.history_offset == len(history):
             return
@@ -240,6 +241,16 @@ class GameSession:
             self.state["messages"].append(message)
             self.emit("message.created", message)
         self.history_offset = len(history)
+        if current_state is not None:
+            from .score_distance import score_distances, objective_protocol_distances
+            scores = score_distances(current_state)
+            draft_protocol = make_protocol(current_state, questionnaire_levers())
+            draft_objective = objective_protocol_distances(current_state)
+            if scores != self.state.get("scores") or draft_protocol != self.state.get("draft_protocol"):
+                self.state["scores"] = scores
+                self.state["draft_protocol"] = draft_protocol
+                self.state["draft_objective"] = draft_objective
+                self.emit("scores.changed")
         self.save()
 
     async def prepare_protocol(self, state, profiles, total_cost, levers):
