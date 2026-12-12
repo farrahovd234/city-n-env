@@ -56,12 +56,7 @@ def questionnaire_review(state: dict, role_id: str, answers: dict) -> Questionna
         return protocol.get(key, {}).get("value")
 
     all_answers = {role["role_id"]: role.get("answers") or {} for role in state["settings"]["roles"]}
-    if role_id == "city_administration" and (all_answers.get("city_residents") or {}).get("water_supply"):
-        water = ("В проекте закрепили подвоз, который жители отметили обязательным условием."
-                 if agreed("water_supply") else
-                 "Жители выбрали обязательный подвоз, а в проекте протокола он отсутствовал.")
-        recommend("water_supply", True, water)
-    elif role_id == "industrial_holding":
+    if role_id == "industrial_holding":
         if (all_answers.get("environmental_ngo") or {}).get("plant_mode") == "70%":
             recommend("plant_mode", "70%", "НКО выбрала требование о снижении мощности до 70%. "
                       "Выберите этот режим, если готовы к уступке по мощности.")
@@ -74,24 +69,10 @@ def questionnaire_review(state: dict, role_id: str, answers: dict) -> Questionna
         recommend("holding_min", answers["holding_min"],
                   reason + "Сохраните этот минимум, если область готова выделять средства только при таком участии холдинга.")
     elif role_id == "city_residents":
-        if not agreed("water_supply") or not agreed("tariffs_freeze"):
-            if not agreed("water_supply"):
-                reason = ("Вы уже отметили подвоз обязательным, но мэрия не включила его в проект. "
-                          "Сохраните этот ответ, если подвоз остаётся вашим приоритетом."
-                          if answers["water_supply"] else
-                          "В проекте отсутствовал подвоз воды. Отметьте его обязательным, "
-                          "если это ваше главное требование до ввода очистных.")
-                recommend("water_supply", True, reason)
-            if not agreed("tariffs_freeze"):
-                reason = ("Вы уже требовали заморозку тарифов, но она не вошла в проект. "
-                          "Сохраните этот ответ, если защита от повышения остаётся вашим приоритетом."
-                          if answers["tariffs_freeze"] else
-                          "В проекте не закрепили заморозку тарифов. "
-                          "Выберите её как обязательное условие, если хотите защитить жителей от повышения.")
-                recommend("tariffs_freeze", True, reason)
-        else:
-            recommend("water_supply", True, "В проекте уже были подвоз и заморозка тарифов. "
-                      "Сохраните подвоз как обязательное условие, если хотите закрепить эту защиту за ролью.")
+        reason = ("В проекте закрепили заморозку тарифов. Сохраните этот приоритет."
+                  if agreed("tariffs_freeze") else
+                  "В проекте не закрепили заморозку тарифов. Укажите её как приоритет, если хотите защитить жителей от повышения.")
+        recommend("tariffs_freeze", True, reason)
     elif role_id == "environmental_ngo":
         reason = ("В проекте уже были открытые датчики. Сохраните публичный доступ к замерам как требование."
                   if agreed("open_sensors") else
