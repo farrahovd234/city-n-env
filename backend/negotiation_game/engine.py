@@ -45,68 +45,9 @@ def _content_filter_reason(result: Any) -> str | None:
     return None
 
 
-def _is_content_filter_error(exc: Exception) -> bool:
-    code = getattr(exc, "code", None)
-    if isinstance(code, str) and code.lower() in CONTENT_FILTER_REASONS:
-        return True
-    body = getattr(exc, "body", None)
-    if isinstance(body, dict):
-        err = body.get("error") if isinstance(body.get("error"), dict) else body
-        err_code = err.get("code")
-        if isinstance(err_code, str) and err_code.lower() in CONTENT_FILTER_REASONS:
-            return True
-    text = str(exc).lower()
-    return any(reason in text for reason in CONTENT_FILTER_REASONS)
-
-RAG_ROLE_BY_PLAYER_ID = {
-    "city_administration": "admin",
-    "industrial_holding": "holding",
-    "regional_government": "region",
-    "city_residents": "residents",
-    "environmental_ngo": "ngo",
-}
-# Устаревшие/противоречащие веб-сценарию чанки корпуса (судья, правила v0.2.0, "бюджеты не заданы", посторонние детали про ДТП и PR).
-STALE_WEB_RAG_IDS = frozenset({
-    "F-07", "F-08", "F-09", "F-11", "F-12", "F-13",
-    "ADM-04", "ADM-08", "ADM-09",
-    "HLD-04", "HLD-08",
-    "REG-04", "REG-08",
-    "RES-04", "RES-08",
-    "NGO-04", "NGO-08",
-})
-CLARIFICATION_BY_ROLE = {
-    "city_administration": "Холдинг и область, какие взносы вы готовы подтвердить в протоколе?",
-    "industrial_holding": "Регион, какие условия нужны для согласования налоговых льгот?",
-    "regional_government": "Холдинг, что нужно согласовать, чтобы вы подтвердили свой взнос и срок реконструкции?",
-    "city_residents": "Администрация, как вы предлагаете обеспечить жителей питьевой водой до запуска очистных?",
-    "environmental_ngo": "Холдинг, какой режим работы вы готовы зафиксировать до запуска новых очистных?",
-}
 
 
-def _rag_role(profile: dict, speaker: str) -> str:
-    player_id = profile.get("id")
-    if not isinstance(player_id, str) or player_id not in RAG_ROLE_BY_PLAYER_ID:
-        raise ValueError(f"Неизвестная RAG-роль: игрок {speaker!r}, id={player_id!r}")
-    return RAG_ROLE_BY_PLAYER_ID[player_id]
 
-
-def _rag_chunk_text(record: dict) -> str:
-    """Текст фактов без каталогового заголовка и технической обёртки.
-
-    Убираются только точные заголовки/примечание из метаданных записи.
-    Сами факты, ограничения роли и ссылки внутри документа сохраняются.
-    """
-    text = record["text"].strip()
-    title = record.get("document_title")
-    section = record.get("section_title")
-    if title:
-        text = text.removeprefix(title + "\n")
-    if section:
-        text = text.removeprefix(f"{record['chunk_id']}. {section}\n")
-    note = record.get("authority_note")
-    if note:
-        text = text.removesuffix("\nКонтекст использования: " + note)
-    return text.strip()
 
 
 def search_enabled(record: dict) -> bool:
@@ -307,6 +248,14 @@ class NegotiationEngine:
             self._debug_calls[-1]["validation_errors"] = (
                 exc.errors(include_url=False, include_context=False, include_input=False)
                 if isinstance(exc, ValidationError) else [{"loc": [], "msg": str(exc)}])
+            call = self._debug_calls[-1]
+            logger.error(
+                "Отклонён ответ модели: игрок=%s, этап=%s, ход=%s, ошибка=%s, "
+                "исходный_ответ=%s, аргументы=%s, после_нормализации=%s",
+                current["name"], phase, turn, exc, call.get("response"),
+                json.dumps(call.get("raw_arguments"), ensure_ascii=False, default=str),
+                json.dumps(call.get("normalized_arguments"), ensure_ascii=False, default=str),
+            )
             raise ValueError(f"Некорректный ответ модели для {current['name']} ({phase}, ход {turn}): {exc}") from exc
         state.clear()
         state.update(candidate)
@@ -340,7 +289,6 @@ class NegotiationEngine:
             "messages": [{"role": message.type, "content": str(message.content)} for message in messages],
         }
         self._debug_calls.append(call)
-        print("PROMT",messages)
         async with getattr(self, "model_request_lock", None) or nullcontext():
             return await self._request_model(current, phase, turn, messages, call)
 
@@ -366,7 +314,7 @@ class NegotiationEngine:
     def _save_progress(self):
         session = getattr(self, "session", None)
         if session is not None:
-            session.record_history(self._live_history)
+            session.record_history(self._live_history, self._live_state)
 
     def _debug_data(self, history: list, state: dict | None) -> dict:
         return {
@@ -412,9 +360,7 @@ class NegotiationEngine:
             if llm is None:
                 raise ValueError(f"Языковая модель не инициализирована для игрока '{name}'.")
 
-            if (getattr(self, "use_rag", True)
-                    and self._input_data(getattr(self, "rag_config", None))):
-                _rag_role(profile, name)
+
 
             players.append({
                 "name": name,
@@ -644,6 +590,11 @@ class NegotiationEngine:
             self.status = "Игра завершена"
             return result
         except Exception as exc:
+            if self._debug_calls:
+                last_call = self._debug_calls[-1]
+                logger.error("Промпт сбойного хода: этап=%s, ход=%s, игрок=%s, сообщения=%s",
+                             last_call["phase"], last_call["turn"], last_call["player"],
+                             json.dumps(last_call["messages"], ensure_ascii=False))
             detail = str(exc)
             if isinstance(exc, TimeoutError) and not detail:
                 detail = "Истёк общий лимит времени игры"
