@@ -70,8 +70,7 @@ def score_distances(state: dict) -> dict[str, dict[str, dict]]:
                 if actual is None:
                     details[field] = 1.0
                     continue
-                money_limit = (10 if role_id == "city_administration" and state["levers"].get("water_supply")
-                               else None)
+                money_limit = None
                 details[field] = round(_distance(field, target, actual, role_id,
                                                  money_limit=money_limit), 4)
             total_weight = sum(weights.get(field, 1) for field in details)
