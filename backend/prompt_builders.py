@@ -1,5 +1,8 @@
 """Build model messages and role strategies from PROMPT_CONFIG data."""
 
+import json
+from pathlib import Path
+
 from langchain_core.messages import HumanMessage, SystemMessage
 from consequences_model.catalog import TIMELINE_MONTHS
 from negotiation_game.report import render_draft_treaty, render_voter_checklist, render_history, format_money
@@ -90,6 +93,11 @@ def build_discussion_messages(*, current: dict, history: list[dict], kind: str,
     system = "\n\n".join((STATE_PROMPT, PERSONAL_PROMPT_HEADING.format(strategy=personal_prompt),
                           CASE_PROMPT, NEGOTIATION_CONTEXT, instruction))
     lines = [DISCUSSION_TURN_TEXT.format(chair=chair, kind=kind)]
+    if kind in {"statement", "objection", "reply"}:
+        target = json.loads((Path(__file__).parent / "web_backend" / "state_obje.json").read_text(encoding="utf-8-sig"))
+        lines.append("Целевое состояние протокола:\n"
+                     + json.dumps({"funding_by_role_millions": target["funding_by_role_millions"],
+                                   "levers": target["levers"]}, ensure_ascii=False))
     contract = ["Текущее состояние протокола перед этим ходом (зафиксированные значения):",
                 f"Смета проекта: {format_money(total_cost)}.", "Взносы сторон:"]
     contract.extend(f"- {name}: {format_money(player.get('contribution') or 0)}"
@@ -120,7 +128,15 @@ def build_discussion_messages(*, current: dict, history: list[dict], kind: str,
                     with_lever = min(with_lever, player["contribution_cap"])
                 lines.append(f"Если установить {lever['id']}=true, взнос не более "
                              f"{format_money(with_lever)} (условие стоит {format_money(cost)}).")
-    if history:
+    if kind == "objection":
+        cycle_history = history[-(len(objections or []) + 1):]
+        if cycle_history:
+            lines.append("Текущий доклад и уже заданные к нему вопросы:\n" + render_history(cycle_history))
+    elif kind == "reply":
+        cycle_report = history[-(len(objections or []) + 1):-len(objections or [])] if objections else history[-1:]
+        if cycle_report:
+            lines.append("Текущий доклад:\n" + render_history(cycle_report))
+    elif history:
         lines.append(DISCUSSION_HISTORY_HEADING + render_history(history))
     if kind == "reply":
         lines.append(DISCUSSION_OBJECTIONS_HEADING + "\n".join(
