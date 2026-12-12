@@ -9,6 +9,8 @@
 !backend/web_backend/*.py
 !backend/web_backend/openapi.json
 !backend/web_backend/questionnaires.json
+!backend/web_backend/ideal_questionaries_obj.json
+!backend/web_backend/ideal_questionaries_subj.json
 !backend/web_backend/scenario.json
 !backend/assets/consequences/*.png
 !frontend/index.html
