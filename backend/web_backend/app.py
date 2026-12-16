@@ -2,7 +2,6 @@
 
 import os
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
@@ -32,35 +31,24 @@ def configured_model(role_id: str, temperature: float) -> ChatOpenAI:
 
 def create_app(
     *,
-    runs_dir=None,
     model_factory=None,
     images=None,
-    embedding_base_url=None,
-    embedding_api_key=None,
     game_options=None,
 ) -> FastAPI:
-    runs = (
-        Path(runs_dir or os.getenv("CITY_N_RUNS_DIR") or ROOT / "games" / "web")
-        .expanduser()
-        .resolve()
-    )
     factory = model_factory or configured_model
     images = os.getenv("CITY_N_IMAGES", "1") == "1" if images is None else images
-    embedding_url = (
-        os.getenv("CITY_N_EMBEDDING_BASE_URL", "")
-        if embedding_base_url is None
-        else embedding_base_url
-    )
-    embedding_key = (
-        os.getenv("CITY_N_EMBEDDING_API_KEY", "")
-        if embedding_api_key is None
-        else embedding_api_key
-    )
     options = {**CONFIG["game"], **(game_options or {})}
     game_settings(options)
-    interactive = InteractiveGames(runs, factory, options, images)
+    interactive = InteractiveGames(factory, options, images)
 
-    app = FastAPI(title="Город N", version="1.0.0")
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        try:
+            yield
+        finally:
+            await interactive.shutdown()
+
+    app = FastAPI(title="Город N", version="1.0.0", lifespan=lifespan)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request, exc):

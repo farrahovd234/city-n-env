@@ -1,14 +1,9 @@
 """Trusted server configuration for the City N scenario."""
 
-import base64
-import hashlib
 import json
-import logging
-import zlib
-from functools import lru_cache
 from pathlib import Path
 
-from negotiation_game.engine import search_enabled, validate_bargaining_config
+from negotiation_game.engine import validate_bargaining_config
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads(
@@ -17,7 +12,6 @@ CONFIG = json.loads(
 ROLES = CONFIG["roles"]
 ROLE_IDS = {role["player_id"] for role in ROLES}
 SCENARIO_OPTION_KEYS = frozenset({"max_rounds", "bargaining_order"})
-logger = logging.getLogger(__name__)
 
 
 def max_dialogue_messages(max_bargaining_turns: int) -> int:

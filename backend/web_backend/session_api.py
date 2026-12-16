@@ -3,7 +3,7 @@
 import asyncio
 import hmac
 import os
-import sqlite3
+import secrets
 from datetime import datetime
 from hashlib import sha256
 from typing import Annotated
@@ -13,13 +13,12 @@ from fastapi import Header, Query, Request, Response
 
 from .game_contract import (
     ERROR_RESPONSES,
-    ApiError,
     EventPage,
     GameSnapshot,
     SetupSettings,
     validate_setup_settings,
 )
-from .sessions import COOKIE, SESSION_TTL, GameSession, SessionStore, error, logger, now
+from .sessions import COOKIE, SESSION_TTL, GameSession, error, logger, now
 
 ROOT_PATH = "/api/v1/games"
 NOT_FOUND = "Партия не найдена."
@@ -27,56 +26,39 @@ GAME_OWNER_COOKIE = "city_n_game_owner"
 
 
 class InteractiveGames:
-    def __init__(self, runs, factory, options, images):
-        self.runs, self.factory, self.options, self.images = (
-            runs,
-            factory,
-            options,
-            images,
-        )
-        self.active = {}
-        self.store = None
+    def __init__(self, factory, options, images):
+        self.factory, self.options, self.images = factory, options, images
+        self.active: dict[str, asyncio.Task] = {}
+        self.sessions: dict[str, GameSession] = {}
+        self.owner_secret = secrets.token_bytes(32)
         self.model_request_lock = asyncio.Lock()
-
-    def initialize(self):
-        self.store = SessionStore(self.runs)
-        self.model_request_lock = asyncio.Lock()
-        for record in self.store.recover():
-            session = GameSession(self.store, record, self.images)
-            if record["result_input"]:
-                session.fail(
-                    "RESULT_FAILED",
-                    "Расчёт прерван перезапуском сервера. Повторите расчёт.",
-                )
-            else:
-                session.fail("GAME_INTERRUPTED", "Игра прервана перезапуском сервера.")
 
     async def shutdown(self):
-        tasks = [task for _, task in self.active.values()]
+        tasks = list(self.active.values())
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        self.sessions.clear()
 
     def get(self, game_id, request):
-        if self.store is None:
+        session = self.sessions.get(game_id)
+        if session is None:
             return None
-        record = self.store.get(game_id)
-        if record is None:
+        if session.state["expires_at"] <= now().isoformat():
+            del self.sessions[game_id]
             return None
         credentials = (
             request.cookies.get(name) for name in (COOKIE, GAME_OWNER_COOKIE)
         )
         if not any(
             value
-            and hmac.compare_digest(record["owner"], sha256(value.encode()).hexdigest())
+            and hmac.compare_digest(
+                session.record["owner"], sha256(value.encode()).hexdigest()
+            )
             for value in credentials
         ):
             raise error(404, "GAME_NOT_FOUND", NOT_FOUND)
-        self.store.flush_failure(record)
-        active = self.active.get(game_id)
-        if active and not active[1].done():
-            return active[0]
-        return GameSession(self.store, record, self.images, options=self.options)
+        return session
 
     def require(self, game_id, request):
         session = self.get(game_id, request)
@@ -86,20 +68,29 @@ class InteractiveGames:
 
     def create(self, request: Request, response: Response, key: str | None):
         key = require_key(key)
-        owner = request.cookies.get(COOKIE) or self.store.owner_token(key)
+        cutoff = now().isoformat()
+        expired = [
+            game_id
+            for game_id, session in self.sessions.items()
+            if session.state["expires_at"] <= cutoff
+        ]
+        for game_id in expired:
+            del self.sessions[game_id]
+        # A retry of the first request can arrive without its Set-Cookie response.
+        owner = request.cookies.get(COOKIE) or hmac.new(
+            self.owner_secret, key.encode(), "sha256"
+        ).hexdigest()
         digest = hmac.new(
-            self.store.secret, f"{owner}:{key}".encode(), "sha256"
+            self.owner_secret, f"{owner}:{key}".encode(), "sha256"
         ).hexdigest()
         game_id = UUID(hex=digest[:32], version=4).hex
         owner_hash = sha256(owner.encode()).hexdigest()
-        existing = self.store.get(game_id)
-        session = (
-            GameSession(self.store, existing, self.images, options=self.options)
-            if existing
-            else GameSession.create(
-                self.store, owner_hash, game_id, self.images, options=self.options
+        session = self.sessions.get(game_id)
+        if session is None:
+            session = GameSession(
+                owner_hash, game_id, self.images, options=self.options
             )
-        )
+            self.sessions[game_id] = session
         location = f"{ROOT_PATH}/{game_id}"
         secure = (
             request.url.scheme == "https" or os.getenv("CITY_N_SECURE_COOKIE") == "1"
@@ -144,12 +135,11 @@ class InteractiveGames:
                 session.fail()
 
         def finished(task):
-            current = self.active.get(game_id)
-            if current and current[1] is task:
+            if self.active.get(game_id) is task:
                 self.active.pop(game_id)
 
         task = asyncio.create_task(run())
-        self.active[game_id] = session, task
+        self.active[game_id] = task
         task.add_done_callback(finished)
 
 
@@ -220,7 +210,7 @@ def register_session_routes(app, games):
         result = session.command(require_key(key), "cancel", None, apply)
         running = games.active.get(session.state["game_id"])
         if cancelled and running:
-            running[1].cancel()
+            running.cancel()
         return result
 
     @app.put(
@@ -241,7 +231,6 @@ def register_session_routes(app, games):
         session.record["settings_saved"] = True
         session.emit("settings.saved")
         session.record["settings_revision"] = session.state["last_event_id"]
-        session.save()
         return session.public()
 
     @app.post(
@@ -352,7 +341,7 @@ def register_session_routes(app, games):
     @app.post(
         f"{ROOT_PATH}/{{game_id}}/retry-result",
         response_model=GameSnapshot,
-        responses={**ERROR_RESPONSES, 503: {"model": ApiError}},
+        responses=ERROR_RESPONSES,
     )
     async def retry_result(game_id: str, request: Request, key: KeyHeader = None):
         session = games.require(game_id, request)
@@ -371,14 +360,7 @@ def register_session_routes(app, games):
             started = True
             return session.public()
 
-        try:
-            result = session.command(require_key(key), "retry-result", None, apply)
-        except sqlite3.Error:
-            raise error(
-                503,
-                "STORAGE_UNAVAILABLE",
-                "Хранилище недоступно. Повторите расчёт чуть позже.",
-            ) from None
+        result = session.command(require_key(key), "retry-result", None, apply)
         if started:
             games.launch(session, retry=True)
         return result

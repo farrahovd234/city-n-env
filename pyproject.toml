@@ -4,7 +4,6 @@ version = "0.1.0"
 description = "Backend for the City N negotiation game"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "chromadb==1.5.9",
     "fastapi==0.162.0",
     "httpx==0.28.1",
     "langchain-core==1.7.1",

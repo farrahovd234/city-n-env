@@ -1,6 +1,6 @@
 # Разработка
 
-Обычный запуск описан в [README](../README.md). Здесь собраны сценарии для разработки и интеграции.
+Обычный запуск описан в [README](README.md). Команды ниже выполняются из корня проекта.
 
 ## Другой OpenAI-совместимый провайдер
 
@@ -10,18 +10,23 @@
 docker compose -f compose.yaml -f compose.openai.yaml up --build
 ```
 
-Остановить этот вариант можно командой `docker compose -f compose.yaml -f compose.openai.yaml down`. У обоих вариантов один том для партий. Переопределение требует Compose с поддержкой `!reset`. [Справка Docker](https://docs.docker.com/reference/compose-file/merge/#reset-value)
+Остановить этот вариант можно командой `docker compose -f compose.yaml -f compose.openai.yaml down`. Переопределение требует Compose с поддержкой `!reset`. [Справка Docker](https://docs.docker.com/reference/compose-file/merge/#reset-value)
 
 ## Запуск без контейнеров
 
-Понадобятся Python 3.12 и `uv`. Для GigaChat скопируйте [шаблон для локального шлюза](../backend/gpt2giga.env.example) в `backend/gpt2giga.env` и укажите там Authorization Key и scope. Команды для Windows, Linux и macOS одинаковые.
+Понадобятся Python 3.12 и `uv`. Для GigaChat скопируйте [шаблон для локального шлюза](gpt2giga.env.example) в `gpt2giga.env` в корне проекта и укажите там Authorization Key и scope. Команды для Windows, Linux и macOS одинаковые.
 
 ```bash
-cd backend
-uv run --locked --extra gigachat python -m web_backend --gigachat
+uv run --locked --directory backend --extra gigachat python -m web_backend --gigachat
 ```
 
-Для прямого подключения вне Docker задайте `CITY_N_LLM_BASE_URL`, `CITY_N_LLM_MODEL` и, если нужна авторизация, `CITY_N_LLM_API_KEY` в `backend/.env`. Из папки `backend/` выполните `uv run --locked python -m web_backend`.
+Для прямого подключения вне Docker задайте `CITY_N_LLM_BASE_URL`, `CITY_N_LLM_MODEL` и, если нужна авторизация, `CITY_N_LLM_API_KEY` в корневом `.env`.
+
+```bash
+uv run --locked --directory backend python -m web_backend
+```
+
+`--directory backend` задаёт рабочий каталог Python. `uv` находит `pyproject.toml` и `uv.lock` в родительском каталоге.
 
 ## API и состояние партии
 
@@ -31,13 +36,13 @@ uv run --locked --extra gigachat python -m web_backend --gigachat
 - `GET /api/v1/games/{game_id}` возвращает snapshot. `GET /api/v1/games/{game_id}/events?after=<last_event_id>` отдаёт новые события. При `EVENT_CURSOR_EXPIRED` загрузите snapshot заново.
 - `POST /api/v1/games/{game_id}/analysis` разбирает указанную в `role_id` сторону. `message_ids` ограничивает запрос выбранными репликами. `complete_from_journal` разрешает дополнить неудавшиеся оценки наблюдениями из журнала.
 - `GET /api/v1/games/{game_id}/analysis/questionnaire/{role_id}` сопоставляет сохранённые ответы анкеты с итоговым протоколом и предлагает варианты на следующую партию.
-- `POST /api/v1/games/{game_id}/retry-result` пересчитывает последствия по сохранённым голосам. При недоступной записи SQLite сервер возвращает `503 STORAGE_UNAVAILABLE`.
+- `POST /api/v1/games/{game_id}/retry-result` пересчитывает последствия по голосам текущей сессии.
 
-Сессии доступны семь суток и привязаны к cookie браузера. Сервер запускается с одним worker. После перезапуска доступны черновики и завершённые партии. Прерванные дебаты получают `GAME_INTERRUPTED`. Если голоса сохранены, расчёт последствий можно повторить.
+Сессии доступны семь суток или до перезапуска сервера и привязаны к cookie браузера. Сервер запускается с одним worker, который хранит партии в своей памяти.
 
 Свободные инструкции из анкеты роли добавляются напрямую в её стратегию без предварительного разбора моделью. На переговорах модель генерирует ход и реплику за один вызов `PlayerTurn`. Протокол принимается большинством голосов (не менее 3 из 5), в том числе при дефиците сметы; на голосовании доступны `for`, `against` и `abstain`, а при соблюдении обязательных красных линий анкеты самой роли голос всегда выбирает модель.
 
-[Swagger UI](http://127.0.0.1:8000/docs) · [Контракт OpenAPI](../backend/web_backend/openapi.json)
+[Swagger UI](http://127.0.0.1:8000/docs) · [Контракт OpenAPI](backend/web_backend/openapi.json)
 
 ## Настройки и диагностика
 
@@ -47,17 +52,17 @@ uv run --locked --extra gigachat python -m web_backend --gigachat
 
 ## Проверки
 
-Запустите из `backend/`. В офлайн-проверках ответы модели подменяются.
+Эти команды требуют каталогов `backend/tests/` и `backend/qa/` соответственно. В офлайн-проверках ответы модели подменяются.
 
 ```bash
-uv run --locked python -X utf8 -m unittest discover -s tests
-uv run --locked --group qa python -X utf8 -m qa
+uv run --locked --directory backend python -X utf8 -m unittest discover -s tests
+uv run --locked --directory backend --group qa python -X utf8 -m qa
 ```
 
-Для живой проверки диалога на `GigaChat-3-Lightning` (нужен локальный `backend/gpt2giga.env`):
+Для живой проверки диалога на `GigaChat-3-Lightning` нужен `gpt2giga.env` в корне проекта.
 
 ```bash
-uv run --locked --group qa --extra gigachat python -X utf8 -m qa --live-only --gigachat --report <путь>.json
+uv run --locked --directory backend --group qa --extra gigachat python -X utf8 -m qa --live-only --gigachat --report <путь>.json
 ```
 
-Прямые зависимости описаны в `backend/pyproject.toml`, версии зафиксированы в `backend/uv.lock`. Для установки используйте `uv sync --locked`, для добавления пакета — `uv add <пакет>` из `backend/`.
+Прямые зависимости описаны в [pyproject.toml](pyproject.toml), версии зафиксированы в [uv.lock](uv.lock). Для установки используйте `uv sync --locked`, для добавления пакета — `uv add <пакет>`.

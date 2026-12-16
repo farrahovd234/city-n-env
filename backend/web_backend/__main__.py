@@ -13,7 +13,7 @@ from dotenv import dotenv_values, load_dotenv
 import uvicorn
 
 
-BACKEND = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LOCAL_HOST = "127.0.0.1"
 PROXY_ENTRY_POINT = (
     "from importlib.metadata import distribution; "
@@ -35,10 +35,10 @@ def listening(host: str, port: int) -> bool:
 @contextmanager
 def start_proxy(config: Path):
     if not config.is_file():
-        raise ValueError("Создайте backend/gpt2giga.env из файла gpt2giga.env.example.")
+        raise ValueError("Создайте gpt2giga.env из gpt2giga.env.example в корне проекта.")
     values = dotenv_values(config)
     if not (os.environ.get("GIGACHAT_CREDENTIALS") or values.get("GIGACHAT_CREDENTIALS")):
-        raise ValueError("Укажите GIGACHAT_CREDENTIALS в backend/gpt2giga.env.")
+        raise ValueError("Укажите GIGACHAT_CREDENTIALS в корневом gpt2giga.env.")
     host = os.environ.get("GPT2GIGA_HOST") or values.get("GPT2GIGA_HOST") or LOCAL_HOST
     if host not in {LOCAL_HOST, "localhost", "::1"}:
         raise ValueError("Для локального запуска задайте loopback-адрес в GPT2GIGA_HOST.")
@@ -48,7 +48,8 @@ def start_proxy(config: Path):
     if listening(host, port):
         raise ValueError(
             f"Порт Gpt2Giga {port} уже занят. Для подключения к запущенному шлюзу задайте настройки "
-            "CITY_N_LLM_* в backend/.env. Затем из папки backend запустите uv run --locked python -m web_backend."
+            "CITY_N_LLM_* в корневом .env. Затем из корня проекта запустите "
+            "uv run --locked --directory backend python -m web_backend."
         )
 
     url_host = f"[{host}]" if ":" in host else host
@@ -61,7 +62,7 @@ def start_proxy(config: Path):
             os.environ[backend_key] = value
 
     command = [sys.executable, "-c", PROXY_ENTRY_POINT, "--env-path", str(config)]
-    process = subprocess.Popen(command, cwd=BACKEND, stdin=subprocess.DEVNULL,
+    process = subprocess.Popen(command, cwd=PROJECT_ROOT, stdin=subprocess.DEVNULL,
                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     try:
         deadline = time.monotonic() + 15
@@ -92,7 +93,7 @@ def main() -> int:
     if not 1 <= args.port <= 65535:
         parser.error("Порт должен быть в диапазоне 1–65535.")
 
-    load_dotenv(BACKEND / ".env")
+    load_dotenv(PROJECT_ROOT / ".env")
 
     def serve():
         print(f"Город N: http://{LOCAL_HOST}:{args.port}/", flush=True)
@@ -100,7 +101,7 @@ def main() -> int:
 
     try:
         if args.gigachat:
-            with start_proxy(BACKEND / "gpt2giga.env"):
+            with start_proxy(PROJECT_ROOT / "gpt2giga.env"):
                 serve()
         else:
             serve()

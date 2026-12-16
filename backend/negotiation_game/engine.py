@@ -1,11 +1,9 @@
 """Оркестрация переговоров, независимая от среды запуска."""
 
 import asyncio
-import base64
 import copy
 import json
 import random
-import zlib
 from contextlib import nullcontext
 from typing import Any, Literal
 
@@ -110,6 +108,99 @@ CLARIFICATION_BY_ROLE = {
     "city_residents": "Администрация, как вы предлагаете обеспечить жителей питьевой водой до запуска очистных?",
     "environmental_ngo": "Холдинг, какой режим работы вы готовы зафиксировать до запуска новых очистных?",
 }
+
+
+def _get_default_settings() -> dict:
+    """Базовая конфигурация условий сценария."""
+    return {
+        "total_cost": DEFAULT_PROJECT_COST,
+        "levers": [
+            {
+                "id": "guilt",
+                "title": "Признание вины за аварию",
+                "aliases": ["вина", "виновность", "ответственность_за_аварию", "guilt"],
+                "type": "str",
+                "allowed": ["shared", "holding", "city"],
+                "owner": "Региональная власть",
+                "cost": 0.0,
+                "default": "shared",
+                "description": "Юридическое признание вины: shared (обоюдная вина — компромисс), holding (вина завода), city (вина города)",
+            },
+            {
+                "id": "plant_mode",
+                "title": "Режим работы предприятия",
+                "aliases": ["режим", "мощность", "режим_завода", "plant_mode"],
+                "type": "str",
+                "allowed": ["100%", "70%"],
+                "owner": "Промышленный холдинг",
+                "cost": 0.0,
+                "default": "100%",
+                "description": "Режим мощности комбината: 100% (сохранение занятости и выручки), 70% (временное ограничение для снижения сбросов)",
+            },
+            {
+                "id": "timeline",
+                "title": "Срок реконструкции (мес.)",
+                "aliases": ["срок", "время", "месяцы", "timeline", "timeline_months"],
+                "type": "int",
+                "owner": "Промышленный холдинг",
+                "cost": 0.0,
+                "default": 36,
+                "min_value": 24,
+                "max_value": 48,
+                "description": "Срок ввода пусковых комплексов очистных сооружений (24, 36 или 48 месяцев)",
+            },
+            {
+                "id": "tariffs_freeze",
+                "title": "Заморозка тарифов ЖКХ",
+                "aliases": ["тарифы", "заморозка", "заморозка_тарифов", "tariffs", "tariffs_freeze"],
+                "type": "bool",
+                "owner": "Администрация города N",
+                "cost": 0.0,
+                "default": False,
+                "description": "Мораторий на повышение тарифов на водоснабжение и водоотведение для населения города",
+            },
+            {
+                "id": "tax_relief",
+                "title": "Налоговые льготы предприятию",
+                "aliases": ["льготы", "налоги", "налоговые_льготы", "tax", "tax_relief"],
+                "type": "bool",
+                "owner": "Региональная власть",
+                "cost": 0.0,
+                "default": False,
+                "description": "Региональные налоговые преференции и льгота по налогу на имущество для холдинга на период инвестпроекта",
+            },
+            {
+                "id": "open_sensors",
+                "title": "Открытые эко-датчики 24/7",
+                "aliases": ["датчики", "мониторинг", "экомониторинг", "сенсоры", "open_sensors", "sensors"],
+                "type": "bool",
+                "owner": "Экологическая организация (НКО)",
+                "cost": 0.0,
+                "default": False,
+                "description": "Установка автоматических станций онлайн-контроля сбросов в реку с открытой публикацией данных 24/7",
+            },
+            {
+                "id": "protest_moratorium",
+                "title": "Мораторий на протесты и судебные иски",
+                "aliases": ["протесты", "мораторий", "митинги", "иски", "protest_moratorium", "moratorium"],
+                "type": "bool",
+                "owner": "Инициативная группа жителей",
+                "cost": 0.0,
+                "default": False,
+                "description": "Отказ жителей и активистов от перекрытия дорог, несанкционированных акций и отзыв коллективных исков в суд",
+            },
+            {
+                "id": "water_supply",
+                "title": "Гарантия питьевой воды жителям",
+                "aliases": ["вода", "водоснабжение", "питьевая_вода", "water", "water_supply"],
+                "type": "bool",
+                "owner": "Администрация города N",
+                "cost": 20_000_000.0,
+                "default": False,
+                "description": "Внебюджетная доставка чистой питьевой воды жителям моногорода до ввода сооружений",
+            },
+        ],
+    }
 
 
 class NegotiationEngine:
@@ -1573,7 +1664,6 @@ class NegotiationEngine:
         }
 
     async def run_game(self) -> dict:
-        self._rag_audit = []
         self._debug_calls = []
         self._debug_initial_state = None
         history = []

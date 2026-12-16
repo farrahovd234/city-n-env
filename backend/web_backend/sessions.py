@@ -1,15 +1,10 @@
-"""Persistent snapshots, polling and execution control for interactive games."""
+"""In-memory state and execution control for interactive games."""
 
 import asyncio
 import hashlib
-import hmac
 import json
 import logging
-import secrets
-import sqlite3
-from contextlib import closing
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 from consequences_model.catalog import MODEL_VERSION
 from fastapi import HTTPException
@@ -45,111 +40,9 @@ def now():
     return datetime.now(timezone.utc)
 
 
-class SessionStore:
-    def __init__(self, runs: Path):
-        runs.mkdir(parents=True, exist_ok=True)
-        self.path = runs / "sessions.sqlite3"
-        self._pending_failures: dict[str, tuple[str, str]] = {}
-        with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, expires_at TEXT, data TEXT)"
-            )
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value BLOB)"
-            )
-            db.execute(
-                "INSERT OR IGNORE INTO metadata VALUES ('owner_secret', ?)",
-                (secrets.token_bytes(32),),
-            )
-            self.secret = db.execute(
-                "SELECT value FROM metadata WHERE key = 'owner_secret'"
-            ).fetchone()[0]
-
-    def owner_token(self, key):
-        # First-create retry works even if the Set-Cookie response was lost.
-        return hmac.new(self.secret, key.encode(), hashlib.sha256).hexdigest()
-
-    def save(self, record):
-        snapshot = record["snapshot"]
-        game_id = snapshot["game_id"]
-        data = json.dumps(record, ensure_ascii=False)
-        with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute(
-                "INSERT OR REPLACE INTO sessions VALUES (?, ?, ?)",
-                (game_id, snapshot["expires_at"], data),
-            )
-        self._pending_failures.pop(game_id, None)
-        return data
-
-    def save_failure(self, record):
-        try:
-            self.save(record)
-        except sqlite3.Error as exc:
-            snapshot = record["snapshot"]
-            game_id = snapshot["game_id"]
-            cutoff = now().isoformat()
-            self._pending_failures = {
-                key: item
-                for key, item in self._pending_failures.items()
-                if item[0] > cutoff
-            }
-            self._pending_failures[game_id] = (
-                snapshot["expires_at"],
-                json.dumps(record, ensure_ascii=False),
-            )
-            logger.error(
-                "Статус сбоя партии %s пока не сохранён (%s)",
-                game_id,
-                type(exc).__name__,
-            )
-
-    def get(self, game_id):
-        cutoff = now().isoformat()
-        if pending := self._pending_failures.get(game_id):
-            expires_at, data = pending
-            if expires_at > cutoff:
-                return json.loads(data)
-            del self._pending_failures[game_id]
-        with closing(sqlite3.connect(self.path)) as db:
-            row = db.execute(
-                "SELECT data FROM sessions WHERE id = ? AND expires_at > ?",
-                (game_id, cutoff),
-            ).fetchone()
-        return json.loads(row[0]) if row else None
-
-    def flush_failure(self, record):
-        if record["snapshot"]["game_id"] in self._pending_failures:
-            try:
-                self.save(record)
-            except sqlite3.Error:
-                pass  # The failed status remains visible while writes are unavailable.
-
-    def recover(self):
-        with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute(
-                "DELETE FROM sessions WHERE expires_at <= ?", (now().isoformat(),)
-            )
-            rows = db.execute(
-                "SELECT data FROM sessions WHERE json_extract(data, '$.snapshot.status') = 'running'"
-            )
-            return [json.loads(row[0]) for row in rows]
-
-
 class GameSession:
-    def __init__(self, store, record, images, *, options=None):
-        self.store = store
-        self.record = record
-        self.state = record["snapshot"]
-        self._last_saved: str | None = None
-        self.images = images
-        self.options = options
-        self.changed = asyncio.Event()
-        self.in_step = False
-        self.history_offset = 0
-
-    @classmethod
-    def create(cls, store, owner, game_id, images, *, options=None):
-        state = {
+    def __init__(self, owner, game_id, images, *, options=None):
+        self.state = {
             "game_id": game_id,
             "status": "draft",
             "phase": None,
@@ -167,21 +60,18 @@ class GameSession:
             "result": None,
             "error": None,
         }
-        session = cls(
-            store,
-            {
-                "snapshot": state,
-                "owner": owner,
-                "events": [],
-                "commands": {},
-                "settings_saved": False,
-                "result_input": None,
-            },
-            images,
-            options=options,
-        )
-        session.save()
-        return session
+        self.record = {
+            "owner": owner,
+            "events": [],
+            "commands": {},
+            "settings_saved": False,
+            "result_input": None,
+        }
+        self.images = images
+        self.options = options
+        self.changed = asyncio.Event()
+        self.in_step = False
+        self.history_offset = 0
 
     def draft_scenario(self):
         current = scenario_contract(self.options)
@@ -238,9 +128,6 @@ class GameSession:
         )
         return vote_objections(role_id, role["answers"], state)
 
-    def save(self):
-        self._last_saved = self.store.save(self.record)
-
     def emit(self, kind, payload=None):
         self.state["last_event_id"] += 1
         events = self.record["events"]
@@ -286,7 +173,6 @@ class GameSession:
         commands[key] = {"fingerprint": fingerprint}
         while len(commands) > COMMAND_LIMIT:
             commands.pop(next(iter(commands)))
-        self.save()
         self.changed.set()
         return response
 
@@ -295,7 +181,6 @@ class GameSession:
         if self.state["pause_state"] == "requested":
             self.state["pause_state"] = "paused"
             self.emit("pause.changed")
-            self.save()
         while self.state["pause_state"] == "paused":
             self.changed.clear()
             await self.changed.wait()
@@ -307,13 +192,11 @@ class GameSession:
             return
         self.state.update(phase=phase, current_role_id=None)
         self.emit("phase.changed")
-        self.save()
 
     async def begin_turn(self, role_id, turn):
         await self.checkpoint()
         self.state["current_role_id"] = role_id
         self.emit("turn.started", {"role_id": role_id, "turn_id": str(turn)})
-        self.save()
 
     def record_history(self, history):
         phase = self.state["phase"]
@@ -339,7 +222,6 @@ class GameSession:
             self.state["messages"].append(message)
             self.emit("message.created", message)
         self.history_offset = len(history)
-        self.save()
 
     async def prepare_protocol(self, state, profiles, total_cost, levers):
         await self.begin_phase("preparing_protocol")
@@ -375,10 +257,6 @@ class GameSession:
         )
 
     def fail(self, code=None, text=None):
-        # A failed write may have updated the in-memory phase, votes, or event cursor.
-        if self._last_saved is not None:
-            self.record = json.loads(self._last_saved)
-            self.state = self.record["snapshot"]
         if code is None:
             if self.record.get("result_input"):
                 code, text = (
@@ -394,7 +272,6 @@ class GameSession:
             pause_state="none",
         )
         self.emit("game.failed")
-        self.store.save_failure(self.record)
 
     def _final_projection(self):
         raw = self.record["result_input"]
@@ -413,7 +290,6 @@ class GameSession:
         await self.checkpoint()
         self.state.update(status="completed", phase=None, result=result)
         self.emit("game.completed")
-        self.save()
 
     async def play(self, factory, options, *, model_request_lock=None):
         settings, engine_options = split_game_options(options)
@@ -466,5 +342,5 @@ class GameSession:
         )
         self.emit("vote.closed")
         self.emit("phase.changed")
-        self.save()
+
         await self.calculate_result()

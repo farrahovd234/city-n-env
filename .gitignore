@@ -6,6 +6,7 @@ __pycache__/
 .env.*
 !.env.example
 gpt2giga.env
+/gpt2giga*.log
 /backend/gpt2giga*.log
 games/
 node_modules/

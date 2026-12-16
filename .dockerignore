@@ -1,7 +1,6 @@
 **
-!backend/pyproject.toml
-!backend/uv.lock
-!backend/full_embeddings.jsonl
+!pyproject.toml
+!uv.lock
 !backend/consequences_model/*.py
 !backend/negotiation_game/*.py
 !backend/web_backend/*.py
