@@ -2,19 +2,19 @@
 
 Учебная веб-игра о переговорах после экологической аварии. Пять сторон решают, кто оплатит реконструкцию очистных и какие условия войдут в протокол. В финале городская газета показывает последствия решения через десять лет.
 
-## Быстрый запуск
+## Запуск
 
-Понадобится запущенный Docker Engine или Docker Desktop с командой `docker compose`.
+Все команды выполняются из корня проекта, где лежат `compose.yaml`, `pyproject.toml` и `uv.lock`. По умолчанию игра доступна на [127.0.0.1:8000](http://127.0.0.1:8000/).
 
-Для партии с GigaChat один раз скопируйте [.env.example](.env.example) в `.env` в корне репозитория. Вставьте Authorization Key из личного кабинета в `GIGACHAT_CREDENTIALS`. Для личного доступа в шаблоне уже указан `GIGACHAT_API_PERS`. При другом типе доступа укажите соответствующий `GIGACHAT_SCOPE`.
+### Docker с GigaChat
 
-Запустите из корня репозитория.
+Запустите Docker Engine или Docker Desktop. Для партии скопируйте [.env.example](.env.example) в `.env` в корне проекта и укажите Authorization Key в `GIGACHAT_CREDENTIALS`. Для личного доступа в шаблоне уже задан `GIGACHAT_SCOPE=GIGACHAT_API_PERS`. Интерфейс и анкеты доступны до настройки ключа.
 
 ```bash
 docker compose up --build
 ```
 
-Compose запустит игру и шлюз Gpt2Giga. Откройте [127.0.0.1:8000](http://127.0.0.1:8000/). Интерфейс и анкеты доступны до настройки ключа. Для другого порта измените `CITY_N_HTTP_PORT` в `.env`.
+Compose запускает игру, шлюз Gpt2Giga и PostgreSQL. Зарегистрируйтесь на экране входа. Сохранённые партии доступны через «Мои игры». Для другого порта задайте `CITY_N_HTTP_PORT` в `.env`.
 
 | Действие | Команда |
 | --- | --- |
@@ -22,7 +22,35 @@ Compose запустит игру и шлюз Gpt2Giga. Откройте [127.0.
 | Посмотреть логи | `docker compose logs -f game gpt2giga` |
 | Остановить игру | `docker compose down` |
 
-Черновики и завершённые партии хранятся в томе `game-data`. Обычная остановка и повторный запуск сохраняют том.
+PostgreSQL хранит данные в томе `city-n-postgres`. Для установки своего пароля PostgreSQL задайте `CITY_N_DB_PASSWORD` в `.env` перед первым запуском.
+
+### Docker с другим OpenAI-совместимым провайдером
+
+В корневом `.env` заполните `CITY_N_LLM_BASE_URL`, `CITY_N_LLM_MODEL` и, если нужна авторизация, `CITY_N_LLM_API_KEY`. URL должен быть доступен из контейнера.
+
+```bash
+docker compose -f compose.yaml -f compose.openai.yaml up --build
+```
+
+Для остановки используйте `docker compose -f compose.yaml -f compose.openai.yaml down`.
+
+### Локальный запуск без Docker
+
+Понадобятся Python 3.12 и `uv`. Для GigaChat скопируйте [gpt2giga.env.example](gpt2giga.env.example) в `gpt2giga.env` в корне проекта и заполните `GIGACHAT_CREDENTIALS` и `GIGACHAT_SCOPE`.
+
+```bash
+uv run --locked --directory backend --extra gigachat python -m web_backend --gigachat
+```
+
+Для прямого подключения к OpenAI-совместимому провайдеру задайте `CITY_N_LLM_BASE_URL`, `CITY_N_LLM_MODEL` и при необходимости `CITY_N_LLM_API_KEY` в корневом `.env`. Этой же командой можно открыть интерфейс и анкеты без настроенного провайдера.
+
+```bash
+uv run --locked --directory backend python -m web_backend
+```
+
+Для другого порта добавьте `--port 8001` в конец команды. Для остановки нажмите `Ctrl+C`.
+
+Черновики и завершённые партии хранятся в памяти сервера до его остановки или перезапуска.
 
 ## Как проходит партия
 
@@ -39,7 +67,7 @@ Compose запустит игру и шлюз Gpt2Giga. Откройте [127.0.
 | `backend/negotiation_game/` | Ходы, протокол и голосование |
 | `backend/consequences_model/` | Модель последствий и текст газеты |
 | `backend/assets/consequences/` | Иллюстрации исходов |
-| `backend/tests/` | Модульные и HTTP API-тесты |
-| `backend/qa/` | Офлайн-проверки правил, Playwright и живые прогоны |
+| [pyproject.toml](pyproject.toml), [uv.lock](uv.lock) | Зависимости Python и зафиксированные версии |
+| [.env.example](.env.example), [gpt2giga.env.example](gpt2giga.env.example) | Шаблоны конфигурации в корне проекта |
 
-[Инструкция для разработки и другого провайдера](docs/development.md) · [Swagger UI](http://127.0.0.1:8000/docs) · [Контракт OpenAPI](backend/web_backend/openapi.json)
+[Инструкция для разработки](development.md) · [Swagger UI](http://127.0.0.1:8000/docs) · [Контракт OpenAPI](backend/web_backend/openapi.json)

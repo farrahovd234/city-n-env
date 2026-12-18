@@ -4,21 +4,21 @@ services:
       context: .
       target: game
     environment:
-      CITY_N_RUNS_DIR: /var/lib/city-n/runs
       CITY_N_LLM_BASE_URL: http://gpt2giga:8090/v1
       CITY_N_LLM_MODEL: ${GIGACHAT_MODEL:-GigaChat-3-Lightning}
       CITY_N_LLM_API_KEY: ${CITY_N_PROXY_API_KEY:-city-n-local}
+      CITY_N_DATABASE_URL: dbname=city_n user=city_n host=postgres
+      PGPASSWORD: ${CITY_N_DB_PASSWORD:-city-n-local}
       CITY_N_IMAGES: ${CITY_N_IMAGES:-1}
-      CITY_N_EMBEDDING_BASE_URL: ${CITY_N_EMBEDDING_BASE_URL:-}
-      CITY_N_EMBEDDING_API_KEY: ${CITY_N_EMBEDDING_API_KEY:-}
       CITY_N_SECURE_COOKIE: ${CITY_N_SECURE_COOKIE:-0}
     depends_on:
+      postgres:
+        condition: service_healthy
       gpt2giga:
         condition: service_healthy
     ports:
       - "127.0.0.1:${CITY_N_HTTP_PORT:-8000}:8000"
     volumes:
-      - game-data:/var/lib/city-n
       - ./frontend:/app/frontend:ro
       - ./backend/consequences_model:/app/backend/consequences_model:ro
     healthcheck:
@@ -27,6 +27,20 @@ services:
       timeout: 3s
       retries: 3
       start_period: 30s
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: city_n
+      POSTGRES_USER: city_n
+      POSTGRES_PASSWORD: ${CITY_N_DB_PASSWORD:-city-n-local}
+    volumes:
+      - city-n-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U city_n -d city_n"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   gpt2giga:
     build:
@@ -57,4 +71,4 @@ services:
       start_period: 30s
 
 volumes:
-  game-data:
+  city-n-postgres:

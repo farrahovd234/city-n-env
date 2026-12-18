@@ -98,12 +98,12 @@
       }
     ],
     "defaults": {
-      "water_supply": false,
-      "comfort_money": 20,
-      "max_money": 30,
+      "water_supply": true,
+      "comfort_money": 10,
+      "max_money": 10,
       "tariffs_freeze": true,
       "holding_demand": "не менее 160–180 млн ₽",
-      "region_demand": "не менее 70–90 млн ₽",
+      "region_demand": "не менее 50–70 млн ₽",
       "guilt": "shared",
       "timeline": 36,
       "custom_instructions": ""
@@ -314,7 +314,7 @@
       "max_money": 90,
       "guilt": "shared",
       "tax_relief": true,
-      "holding_min": "не менее 160 млн ₽",
+      "holding_min": "не менее 140 млн ₽",
       "timeline": 36,
       "custom_instructions": ""
     }

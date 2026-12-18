@@ -52,6 +52,24 @@ def public_speech(speech: str, speaker: str) -> str:
     return speech[:1].upper() + speech[1:]
 
 
+def _word_ngrams(tokens: list[str], n: int = 5) -> set[tuple[str, ...]]:
+    if len(tokens) < n:
+        return set()
+    return {tuple(tokens[i:i + n]) for i in range(len(tokens) - n + 1)}
+
+
+def _covered_fraction(words: list[str], ngrams: set[tuple[str, ...]], n: int = 5) -> float:
+    """Доля слов в words, входящих хотя бы в одну точную n-грамму из ngrams."""
+    if len(words) < n or not ngrams:
+        return 0.0
+    covered = [False] * len(words)
+    for i in range(len(words) - n + 1):
+        if tuple(words[i:i + n]) in ngrams:
+            for j in range(i, i + n):
+                covered[j] = True
+    return sum(covered) / len(words)
+
+
 def repeats_position(speech: str, earlier_speech: str, *, same_speaker: bool = False) -> bool:
     """Определяет дословное повторение чужой или собственной прошлой реплики."""
     words = re.findall(r"\w+", speech.casefold())
@@ -64,14 +82,27 @@ def repeats_position(speech: str, earlier_speech: str, *, same_speaker: bool = F
         return False
     matcher = SequenceMatcher(None, words, earlier, autojunk=False)
     match = matcher.find_longest_match()
-    if (match.size >= 12 and match.size * 2 >= len(words)) or matcher.ratio() >= 0.85:
+    if (match.size >= 12 and match.size * 2 >= len(words)) or matcher.ratio() >= 0.80:
+        return True
+    if _covered_fraction(words, _word_ngrams(earlier)) >= 0.55:
         return True
     if same_speaker:
         return False
-    return match.size >= 12 and any(
+    return match.size >= 16 or (match.size >= 12 and any(
         word in {"мы", "наш", "наше", "наши", "нам", "мой"}
         for word in words[match.a:match.a + match.size]
-    )
+    ))
+
+
+def repeats_history_mosaic(speech: str, earlier_speeches: list[str]) -> bool:
+    """Ловит реплики, склеенные из дословных фрагментов нескольких прошлых реплик."""
+    words = re.findall(r"\w+", speech.casefold())
+    if len(words) < 20 or not earlier_speeches:
+        return False
+    ngrams: set[tuple[str, ...]] = set()
+    for text in earlier_speeches:
+        ngrams.update(_word_ngrams(re.findall(r"\w+", text.casefold())))
+    return _covered_fraction(words, ngrams) >= 0.65
 
 
 class TurnSchema(BaseModel):
@@ -358,29 +389,24 @@ def normalize_player_turn(payload: dict, player_ids: dict,
 
 def player_turn_examples(player_ids: dict, levers_config: list[dict], voting: bool,
                          speaker: str | None = None) -> str:
-    """Полные образцы синтаксиса, не готовые решения за участника."""
-    empty = {"speech": "Публичная позиция участника.",
+    """Компактный образец синтаксиса без навязывания решений."""
+    empty = {"speech": "Позиция участника.",
              "own_contribution": {"action": "unchanged", "amount_millions": 0},
              "own_conditions": [], "pledge_demands": [], "condition_demands": [],
              "responses": [], "withdrawn_demands": [],
              "addressed_to": "everyone", "vote": "none"}
     if voting:
         empty["vote"] = "abstain"
-    examples = {"голосование" if voting else "без действий": empty}
-    if not voting:
-        target = next((pid for pid, name in player_ids.items() if name != speaker), None)
-        if target is not None:
-            pledge = copy.deepcopy(empty)
-            pledge["pledge_demands"] = [{"target": target, "amount_millions": 10,
-                                         "text": "Просим взнос 10 млн рублей.", "counter_to": ""}]
-            examples["денежное требование"] = pledge
-        # Используем реальное условие и его владельца только как пример формы.
-        for lever in levers_config:
-            owner_id = next((pid for pid, name in player_ids.items() if name == lever.get("owner")), None)
-            if owner_id and player_ids[owner_id] != speaker and lever.get("type") == "bool":
-                condition = copy.deepcopy(empty)
-                condition["condition_demands"] = [{"target": owner_id, "lever_id": lever["id"],
-                    "value_json": "true", "text": "Просим включить условие протокола.", "counter_to": ""}]
-                examples["требование условия"] = condition
-                break
-    return "ПРИМЕРЫ ФОРМАТА (не копируй решения и суммы): " + json.dumps(examples, ensure_ascii=False)
+        return "ПРИМЕР ФОРМАТА (не копируй решение): " + json.dumps(empty, ensure_ascii=False)
+    sample = copy.deepcopy(empty)
+    target = next((pid for pid, name in player_ids.items() if name != speaker), None)
+    if target is not None:
+        sample["pledge_demands"] = [{"target": target, "amount_millions": 10,
+                                     "text": "Просим взнос.", "counter_to": ""}]
+    for lever in levers_config:
+        owner_id = next((pid for pid, name in player_ids.items() if name == lever.get("owner")), None)
+        if owner_id and player_ids[owner_id] != speaker and lever.get("type") == "bool":
+            sample["condition_demands"] = [{"target": owner_id, "lever_id": lever["id"],
+                                            "value_json": "true", "text": "Просим условие.", "counter_to": ""}]
+            break
+    return "ПРИМЕР ФОРМАТА (не копируй суммы и решения): " + json.dumps(sample, ensure_ascii=False)

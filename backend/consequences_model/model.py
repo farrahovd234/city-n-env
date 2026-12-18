@@ -5,10 +5,10 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Any
 
-from .catalog import (CONDITIONS, DELAY_PARTIAL_RECONSTRUCTION, DELAY_UNDERFUNDED, FULL, GUILT, HORIZON_MONTHS,
-                      MODEL_VERSION, NGO, NONE, OUTCOMES, PAID_PART, PARTIAL,
-                      RECONSTRUCTION_OWNER, RESIDENTS, ROLE_LABELS, SENSORS, STANDALONE_CONDITIONS, WATER,
-                      WATER_MAX_MONTHS)
+from .catalog import (CONDITIONS, DELAY_MINOR_UNDERFUNDING, DELAY_MODERATE_UNDERFUNDING, DELAY_PARTIAL_RECONSTRUCTION,
+                      DELAY_UNDERFUNDED, FULL, GUILT, HORIZON_MONTHS, MINOR_DEFICIT_RATIO, MODEL_VERSION,
+                      MODERATE_DEFICIT_RATIO, NGO, NONE, OUTCOMES, PAID_PART, PARTIAL, RECONSTRUCTION_OWNER, RESIDENTS,
+                      ROLE_LABELS, SENSORS, STANDALONE_CONDITIONS, WATER, WATER_MAX_MONTHS)
 from .explain import fired_rules
 from .protocol import Protocol, meets_funding_threshold, read_protocol
 from .report import render_herald_prompt, render_herald_text, render_report
@@ -23,7 +23,7 @@ def execute(protocol: Protocol, excluded: str | None = None) -> dict[str, Any]:
     def by_vote(owner: str) -> str:
         if owner == excluded:
             return NONE
-        return FULL if protocol.supports(owner) else PARTIAL
+        return PARTIAL if protocol.opposes(owner) else FULL
 
     if protocol.accepted:
         contributions = {role: by_vote(role) for role in protocol.contributions}
@@ -45,17 +45,24 @@ def paid_in(protocol: Protocol, execution: dict[str, Any]) -> float:
     return sum(amount * PAID_PART[execution["contributions"][role]] for role, amount in protocol.contributions.items())
 
 
-def commissioning(protocol: Protocol, execution: dict[str, Any]) -> tuple[int | None, list[tuple[int, str]]]:
+def commissioning(protocol: Protocol, execution: dict[str, Any], *,
+                  paid: float | None = None) -> tuple[int | None, list[tuple[int, str]]]:
     """Месяц ввода очистных от голосования (None — не введены к году 10) и задержки с причинами."""
-    paid = paid_in(protocol, execution)
+    paid = paid_in(protocol, execution) if paid is None else paid
     reconstruction = execution["reconstruction"]
     if reconstruction == NONE or not meets_funding_threshold(paid, protocol.total_cost):
         return None, []
     delays = []
     if reconstruction == PARTIAL:
         delays.append((DELAY_PARTIAL_RECONSTRUCTION, "реконструкция выполнена частично"))
-    if paid < protocol.total_cost:
-        delays.append((DELAY_UNDERFUNDED, "смета покрыта не полностью"))
+    if paid < protocol.total_cost and protocol.total_cost > 0:
+        ratio = (protocol.total_cost - paid) / protocol.total_cost
+        if ratio <= MINOR_DEFICIT_RATIO:
+            delays.append((DELAY_MINOR_UNDERFUNDING, "незначительный дефицит сметы"))
+        elif ratio <= MODERATE_DEFICIT_RATIO:
+            delays.append((DELAY_MODERATE_UNDERFUNDING, "умеренный дефицит сметы"))
+        else:
+            delays.append((DELAY_UNDERFUNDED, "крупный дефицит сметы"))
     month = protocol.promised_months + sum(months for months, _ in delays)
     return (month, delays) if month <= HORIZON_MONTHS else (None, delays)
 
@@ -70,7 +77,7 @@ ACCEPTED_RULES = (
     ("nedostroy", lambda f: f["month"] is None),
     ("without_residents", lambda f: not f["support"][RESIDENTS] and not f["support"][NGO]),
     ("dolgostroy", lambda f: f["late_water_gap"]),
-    ("open_river", lambda f: f["month"] == f["promised_months"] and f["monitoring_ok"]
+    ("open_river", lambda f: f["month"] is not None and f["month"] <= f["promised_months"] and f["monitoring_ok"]
         and all(value == FULL for value in f["levels"]) and f["support"][RESIDENTS] and f["support"][NGO]),
     ("closed_data", lambda f: not f["monitoring_ok"]),
     ("compromise", lambda f: True),
@@ -89,7 +96,8 @@ def choose_outcome(protocol: Protocol, facts: dict[str, Any]) -> dict[str, str]:
 
 def simulate(protocol: Protocol, excluded: str | None = None) -> dict[str, Any]:
     execution = execute(protocol, excluded)
-    month, delays = commissioning(protocol, execution)
+    paid = paid_in(protocol, execution)
+    month, delays = commissioning(protocol, execution, paid=paid)
     # Условие влияет на город, только если выполнено полностью.
     acting = {condition for condition, value in execution["conditions"].items() if value == FULL}
     standalone_measures = [condition for condition in STANDALONE_CONDITIONS
@@ -98,7 +106,7 @@ def simulate(protocol: Protocol, excluded: str | None = None) -> dict[str, Any]:
         "month": month,
         "delays": delays,
         "promised_months": protocol.promised_months,
-        "paid": paid_in(protocol, execution),
+        "paid": paid,
         "contributions": execution["contributions"],
         "conditions": execution["conditions"],
         "reconstruction": execution["reconstruction"],

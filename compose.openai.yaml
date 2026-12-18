@@ -1,6 +1,8 @@
 services:
   game:
-    depends_on: !reset null
+    depends_on: !override
+      postgres:
+        condition: service_healthy
     environment:
       CITY_N_LLM_BASE_URL: ${CITY_N_LLM_BASE_URL:-}
       CITY_N_LLM_MODEL: ${CITY_N_LLM_MODEL:-}
