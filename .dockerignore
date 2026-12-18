@@ -4,11 +4,15 @@
 !backend/consequences_model/*.py
 !backend/negotiation_game/*.py
 !backend/web_backend/*.py
+!backend/web_backend/migrations/*.sql
 !backend/web_backend/openapi.json
 !backend/web_backend/questionnaires.json
 !backend/web_backend/scenario.json
 !backend/assets/consequences/*.png
 !frontend/index.html
+!frontend/auth.html
+!frontend/auth.js
+!frontend/auth.css
 !frontend/app.js
 !frontend/style.css
 !frontend/assets/instruction.mp4

@@ -171,6 +171,7 @@
             <div class="menu-items-group">
               <a href="#settings" class="menu-link" id="start-link">ИГРАТЬ</a>
               <a href="#instruction" class="menu-link">ИНСТРУКЦИЯ</a>
+              <button type="button" class="menu-btn" id="my-games" hidden>МОИ ИГРЫ</button>
               <button type="button" class="menu-btn" id="exit-btn">ВЫХОД</button>
             </div>
           </nav>
@@ -255,6 +256,19 @@
       </aside>
     </main>
   </div>
+
+  <dialog class="app-dialog" id="my-games-dialog" aria-labelledby="my-games-title">
+    <form method="dialog">
+      <header>
+        <h2 id="my-games-title">Мои игры</h2>
+        <p id="my-games-notice" role="status"></p>
+      </header>
+      <ul id="my-games-list"></ul>
+      <div class="dialog-actions">
+        <button type="submit" class="dialog-btn" autofocus>Закрыть</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog class="app-dialog" id="auto-settings-dialog" aria-labelledby="auto-dialog-title" aria-describedby="auto-dialog-copy">
     <form method="dialog">

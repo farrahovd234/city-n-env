@@ -11,6 +11,7 @@ from uuid import UUID
 
 from fastapi import Header, Query, Request, Response
 
+from .auth import account
 from .game_contract import (
     ERROR_RESPONSES,
     EventPage,
@@ -26,7 +27,8 @@ GAME_OWNER_COOKIE = "city_n_game_owner"
 
 
 class InteractiveGames:
-    def __init__(self, factory, options, images):
+    def __init__(self, factory, options, images, database=None):
+        self.database = database
         self.factory, self.options, self.images = factory, options, images
         self.active: dict[str, asyncio.Task] = {}
         self.sessions: dict[str, GameSession] = {}
@@ -41,6 +43,8 @@ class InteractiveGames:
         self.sessions.clear()
 
     def get(self, game_id, request):
+        if self.database:
+            return self.account_game(game_id, account(self.database, request)["id"])
         session = self.sessions.get(game_id)
         if session is None:
             return None
@@ -60,6 +64,34 @@ class InteractiveGames:
             raise error(404, "GAME_NOT_FOUND", NOT_FOUND)
         return session
 
+    def account_game(self, game_id, owner):
+        try:
+            game_id = UUID(game_id).hex
+        except ValueError:
+            return None
+        session = self.sessions.get(game_id)
+        if session and session.state["expires_at"] > now().isoformat():
+            return session if owner == session.record["owner"] else None
+        snapshot = self.database.game(owner, game_id)
+        if not snapshot:
+            return None
+        session = self.new_account_game(game_id, owner)
+        session.record["settings_saved"] = "start" in snapshot.pop("available_actions")
+        if session.record["settings_saved"]:
+            session.record["settings_revision"] = snapshot["last_event_id"]
+        session.state.update(snapshot)
+        if snapshot["status"] == "draft":
+            session.state["expires_at"] = (now() + SESSION_TTL).isoformat()
+            self.sessions[game_id] = session
+        elif snapshot["status"] == "running":
+            session.fail("GAME_EXPIRED", "Время партии истекло. Реплики сохранены в журнале.")
+        return session
+
+    def new_account_game(self, game_id, owner):
+        session = GameSession(owner, game_id, self.images, options=self.options)
+        session.save = lambda snapshot: self.database.save_game(owner, snapshot)
+        return session
+
     def require(self, game_id, request):
         session = self.get(game_id, request)
         if session is None:
@@ -76,6 +108,19 @@ class InteractiveGames:
         ]
         for game_id in expired:
             del self.sessions[game_id]
+        if self.database:
+            owner = account(self.database, request)["id"]
+            digest = sha256(f"{owner}:{key}".encode()).hexdigest()
+            game_id = UUID(hex=digest[:32], version=4).hex
+            session = self.account_game(game_id, owner)
+            if session is None:
+                session = self.new_account_game(game_id, owner)
+                session.save(session.public())
+                self.sessions[game_id] = session
+            response.headers["Location"] = f"{ROOT_PATH}/{game_id}"
+            response.status_code = 201
+            return session.public()
+
         # A retry of the first request can arrive without its Set-Cookie response.
         owner = request.cookies.get(COOKIE) or hmac.new(
             self.owner_secret, key.encode(), "sha256"
@@ -160,6 +205,12 @@ SettingsRevisionHeader = Annotated[
 
 
 def register_session_routes(app, games):
+    if games.database:
+        @app.get(ROOT_PATH)
+        def list_games(request: Request):
+            owner = account(games.database, request)["id"]
+            return games.database.games(owner)
+
     @app.post(
         ROOT_PATH,
         status_code=201,

@@ -72,6 +72,7 @@ class GameSession:
         self.changed = asyncio.Event()
         self.in_step = False
         self.history_offset = 0
+        self.save = None
 
     def draft_scenario(self):
         current = scenario_contract(self.options)
@@ -140,12 +141,14 @@ class GameSession:
         )
         if len(events) > EVENT_LIMIT:
             del events[:-EVENT_LIMIT]
+        if self.save:
+            self.save(self.public())
 
     def event_page(self, after):
         events = self.record["events"]
-        if after > self.state["last_event_id"] or (
-            events and after < events[0]["event_id"] - 1
-        ):
+        last_event_id = self.state["last_event_id"]
+        oldest_cursor = events[0]["event_id"] - 1 if events else last_event_id
+        if not oldest_cursor <= after <= last_event_id:
             raise error(
                 409, "EVENT_CURSOR_EXPIRED", "Загрузите актуальное состояние игры."
             )

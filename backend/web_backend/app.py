@@ -10,6 +10,8 @@ from fastapi.staticfiles import StaticFiles
 from langchain_openai import ChatOpenAI
 
 from .analysis_api import register_analysis_routes
+from .auth import protect_origin, register_auth_routes
+from .database import Database
 from .results import illustration
 from .scenario import CONFIG, ROOT, game_settings, public_scenario
 from .session_api import InteractiveGames, register_session_routes
@@ -39,14 +41,20 @@ def create_app(
     images = os.getenv("CITY_N_IMAGES", "1") == "1" if images is None else images
     options = {**CONFIG["game"], **(game_options or {})}
     game_settings(options)
-    interactive = InteractiveGames(factory, options, images)
+    dsn = os.getenv("CITY_N_DATABASE_URL")
+    database = Database(dsn) if dsn else None
+    interactive = InteractiveGames(factory, options, images, database)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         try:
+            if database:
+                database.start()
             yield
         finally:
             await interactive.shutdown()
+            if database:
+                database.pool.close()
 
     app = FastAPI(title="Город N", version="1.0.0", lifespan=lifespan)
 
@@ -87,6 +95,22 @@ def create_app(
                 },
             )
         return FileResponse(path, media_type="image/png")
+
+    if database:
+        @app.middleware("http")
+        async def game_access(request, call_next):
+            if request.url.path.startswith("/api/v1/games"):
+                try:
+                    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+                        protect_origin(request)
+                except HTTPException as exc:
+                    return await http_error(request, exc)
+                response = await call_next(request)
+                response.headers["Cache-Control"] = "no-store"
+                return response
+            return await call_next(request)
+
+        register_auth_routes(app, database)
 
     register_session_routes(app, interactive)
     register_analysis_routes(app, interactive)

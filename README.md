@@ -14,13 +14,15 @@
 docker compose up --build
 ```
 
-Compose запускает игру и шлюз Gpt2Giga. Для другого порта задайте `CITY_N_HTTP_PORT` в `.env`.
+Compose запускает игру, шлюз Gpt2Giga и PostgreSQL. Зарегистрируйтесь на экране входа. Сохранённые партии доступны через «Мои игры». Для другого порта задайте `CITY_N_HTTP_PORT` в `.env`.
 
 | Действие | Команда |
 | --- | --- |
 | Проверить состояние контейнеров | `docker compose ps` |
 | Посмотреть логи | `docker compose logs -f game gpt2giga` |
 | Остановить игру | `docker compose down` |
+
+PostgreSQL хранит данные в томе `city-n-postgres`. Для установки своего пароля PostgreSQL задайте `CITY_N_DB_PASSWORD` в `.env` перед первым запуском.
 
 ### Docker с другим OpenAI-совместимым провайдером
 

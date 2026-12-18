@@ -41,5 +41,9 @@ COPY backend/assets ./assets
 COPY frontend /app/frontend
 
 USER 10001:10001
+RUN test -r /app/backend/web_backend/migrations/001_accounts_and_games.sql \
+    && test -r /app/frontend/auth.html \
+    && test -r /app/frontend/auth.js \
+    && test -r /app/frontend/auth.css
 EXPOSE 8000
 CMD ["python", "-m", "uvicorn", "web_backend.app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

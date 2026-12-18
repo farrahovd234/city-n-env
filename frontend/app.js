@@ -193,7 +193,8 @@
   }
 
   class GameApp {
-    constructor() {
+    constructor(accountEnabled) {
+      this.accountEnabled = accountEnabled;
       this.game = null;
       this.draft = null;
       this.cursor = 0;
@@ -212,7 +213,9 @@
         event.preventDefault();
         $('main-info-col').focus();
       };
-      $('exit-btn').onclick = () => window.close();
+      $('my-games').hidden = !this.accountEnabled;
+      $('my-games').onclick = () => void this.showMyGames();
+      $('exit-btn').onclick = () => this.accountEnabled ? void this.logout() : window.close();
       $('role-settings').onsubmit = (event) => {
         event.preventDefault();
         const button = $('submit-settings-btn');
@@ -264,6 +267,58 @@
       this.bindAutoHideScrollbars();
       this.initStartSlideshow();
       void this.restore();
+    }
+
+    async logout() {
+      try {
+        const response = await fetch('/api/v1/auth/logout', { method: 'POST' });
+        if (!response.ok) throw new Error('Выйти из аккаунта не удалось.');
+        this.clear();
+        sessionStorage.removeItem(createKey);
+        window.location.replace('/auth.html');
+      } catch {
+        this.notice('game-error', 'Выйти из аккаунта не удалось.');
+      }
+    }
+
+    async showMyGames() {
+      const dialog = $('my-games-dialog');
+      const list = $('my-games-list');
+      const status = $('my-games-notice');
+      list.replaceChildren();
+      status.textContent = 'Загружаем партии…';
+      dialog.showModal();
+      try {
+        const games = await api();
+        status.textContent = games.length ? '' : 'Сохранённых партий пока нет.';
+        const date = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeStyle: 'short' });
+        const labels = {
+          draft: 'Черновик', running: 'Идёт', completed: 'Завершена',
+          cancelled: 'Отменена', failed: 'Прервана',
+        };
+        for (const game of games) {
+          const row = element('li');
+          const label = `${date.format(new Date(game.created_at))} · ${labels[game.status]} · Реплик: ${game.message_count}`;
+          const button = element('button', label, 'dialog-btn');
+          button.type = 'button';
+          button.onclick = async () => {
+            try {
+              const snapshot = await api(`/${game.game_id}`);
+              this.clear(true);
+              history.replaceState(null, '', '/');
+              this.apply(snapshot, true);
+              dialog.close();
+            } catch (error) {
+              status.textContent = error.message || 'Не удалось открыть партию.';
+            }
+          };
+          row.append(button);
+          list.append(row);
+        }
+      } catch (error) {
+        if (error.status === 401) window.location.replace('/auth.html');
+        else status.textContent = error.message || 'Не удалось загрузить список партий.';
+      }
     }
 
     initStartSlideshow() {
@@ -343,7 +398,10 @@
     }
 
     handleError(error) {
-      if (error.status === 404 && error.code !== 'ROLE_NOT_FOUND') {
+      if (error.status === 401 && this.accountEnabled) {
+        this.clear();
+        window.location.replace('/auth.html');
+      } else if (error.status === 404 && error.code !== 'ROLE_NOT_FOUND') {
         this.clear();
         this.navigate(window.location.hash === '#instruction' ? 'instruction' : 'start');
         this.notice('game-error', 'Партия недоступна. Начните новую игру.');
@@ -352,11 +410,11 @@
       }
     }
 
-    clear() {
+    clear(keepDraft = false) {
       clearTimeout(this.pollTimer);
       this.finishSpeechReveal();
       const id = this.game?.game_id || sessionStorage.getItem(savedGame) || localStorage.getItem(savedGame);
-      if (id) localStorage.removeItem(draftKey(id));
+      if (id && !keepDraft) localStorage.removeItem(draftKey(id));
       if (id) {
         try {
           sessionStorage.removeItem(analysisKey(id));
@@ -1631,5 +1689,20 @@
     }
   }
 
-  document.addEventListener('DOMContentLoaded', () => new GameApp());
+  document.addEventListener('DOMContentLoaded', async () => {
+    try {
+      const response = await fetch('/api/v1/auth/me', { cache: 'no-store' });
+      if (response.ok || response.status === 404) {
+        new GameApp(response.ok);
+      } else if (response.status === 401) {
+        window.location.replace('/auth.html');
+      } else {
+        throw new Error('Проверка входа недоступна.');
+      }
+    } catch {
+      const notice = $('game-error');
+      notice.textContent = 'Не удалось проверить вход. Обновите страницу.';
+      notice.hidden = false;
+    }
+  });
 })();

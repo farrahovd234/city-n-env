@@ -1958,6 +1958,20 @@ input[type="checkbox"] {
   line-height: 22px;
 }
 
+#my-games-list {
+  display: grid;
+  gap: 8px;
+  max-height: 55vh;
+  overflow-y: auto;
+  list-style: none;
+  padding: 2px;
+}
+
+#my-games-list .dialog-btn {
+  width: 100%;
+  text-align: left;
+}
+
 .dialog-actions {
   display: flex;
   flex-wrap: wrap;
