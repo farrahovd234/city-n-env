@@ -948,10 +948,19 @@ class NegotiationEngine:
                 f"ЭКОНОМИЧЕСКИЙ ПРОФИЛЬ:\n{render_profile(current['profile'], state, speaker)}"
             )
             user_sections.append(
-                render_player_levers(speaker, levers_config, state.get("levers", {}))
+                render_player_levers(
+                    speaker,
+                    levers_config,
+                    state.get("levers", {}),
+                    lever_overrides=state.get("lever_effect_overrides"),
+                )
             )
             other_levers_block = render_other_levers(
-                speaker, levers_config, state.get("levers", {}), state["player_ids"]
+                speaker,
+                levers_config,
+                state.get("levers", {}),
+                state["player_ids"],
+                lever_overrides=state.get("lever_effect_overrides"),
             )
             if other_levers_block:
                 user_sections.append(other_levers_block)

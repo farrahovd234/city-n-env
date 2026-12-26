@@ -40,22 +40,29 @@ def _format_role_deltas(effects: dict[str, int]) -> str:
     )
 
 
-def format_lever_effect_hint(lever: dict[str, Any]) -> str:
+def format_lever_effect_hint(
+    lever: dict[str, Any],
+    *,
+    lever_overrides: dict[str, Any] | None = None,
+) -> str:
     """Формирует актуальную подсказку о денежном эффекте рычага из economy/config.json."""
     lever_id = lever["id"]
-    spec = load_economy_config().get("lever_effects", {}).get(lever_id, {})
+    if lever_overrides and lever_id in lever_overrides:
+        spec = lever_overrides[lever_id]
+    else:
+        spec = load_economy_config().get("lever_effects", {}).get(lever_id, {})
     if not spec:
         return ""
 
     if "when_true" in spec:
-        effects = lever_effects_for_value(lever_id, True)
+        effects = lever_effects_for_value(lever_id, True, lever_overrides=lever_overrides)
         return f"при включении: {_format_role_deltas(effects)}" if effects else ""
 
     if "by_value" in spec:
         parts = []
         values = lever.get("allowed") or list(spec["by_value"].keys())
         for value in values:
-            effects = lever_effects_for_value(lever_id, value)
+            effects = lever_effects_for_value(lever_id, value, lever_overrides=lever_overrides)
             if effects:
                 parts.append(f"при {value}: {_format_role_deltas(effects)}")
         return "; ".join(parts)
@@ -68,7 +75,7 @@ def format_lever_effect_hint(lever: dict[str, Any]) -> str:
                 points.append(raw_point)
         parts = []
         for point in points:
-            effects = lever_effects_for_value(lever_id, point)
+            effects = lever_effects_for_value(lever_id, point, lever_overrides=lever_overrides)
             text = _format_role_deltas(effects) if effects else "0"
             parts.append(f"{point} мес.: {text}")
         return "; ".join(parts)
@@ -76,13 +83,17 @@ def format_lever_effect_hint(lever: dict[str, Any]) -> str:
     return ""
 
 
-def _hydrate_lever(raw_lever: dict[str, Any]) -> dict[str, Any]:
-    """Обогащает статическое описание рычага актуальными цифрами из economy."""
+def hydrate_lever(
+    raw_lever: dict[str, Any],
+    *,
+    lever_overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Обогащает статическое описание рычага актуальными цифрами из economy и оверрайдов сценария."""
     lever = copy.deepcopy(raw_lever)
     lever_id = lever["id"]
-    lever["cost"] = lever_cost_rub(lever_id)
+    lever["cost"] = lever_cost_rub(lever_id, lever_overrides=lever_overrides)
 
-    effect_hint = format_lever_effect_hint(lever)
+    effect_hint = format_lever_effect_hint(lever, lever_overrides=lever_overrides)
     if effect_hint:
         lever["effect_hint"] = effect_hint
         description = lever.get("description", "")
@@ -90,9 +101,12 @@ def _hydrate_lever(raw_lever: dict[str, Any]) -> dict[str, Any]:
     return lever
 
 
-def get_default_levers() -> list[dict[str, Any]]:
-    """Возвращает свежий список рычагов со стоимостью и описаниями из economy."""
-    return [_hydrate_lever(raw_lever) for raw_lever in _load_raw_levers()]
+def get_default_levers(
+    *,
+    lever_overrides: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Возвращает свежий список рычагов со стоимостью и описаниями из economy и оверрайдов сценария."""
+    return [hydrate_lever(raw_lever, lever_overrides=lever_overrides) for raw_lever in _load_raw_levers()]
 
 
 def get_default_settings() -> dict[str, Any]:

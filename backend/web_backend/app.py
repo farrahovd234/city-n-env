@@ -14,6 +14,7 @@ from scenarios import default_scenario_id, public_scenario_cards
 from .analysis_api import register_analysis_routes
 from .auth import protect_origin, register_auth_routes
 from .database import Database
+from .game_contract import ScenariosResponse
 from .results import illustration
 from .scenario import CONFIG, ROOT, game_settings, public_scenario
 from .session_api import InteractiveGames, register_session_routes
@@ -85,7 +86,7 @@ def create_app(
     async def scenario():
         return public_scenario(options)
 
-    @app.get("/api/v1/scenarios")
+    @app.get("/api/v1/scenarios", response_model=ScenariosResponse)
     async def list_scenarios():
         return {
             "default_scenario": default_scenario_id(),

@@ -185,7 +185,7 @@
       .replace(/[ \t]*\(\s*vote\s*[:=]\s*["'«]?(?:for|against|abstain|none)\b["'»]?\s*\)/gi, '')
       .replace(/\bvote\s*[:=]\s*["'«]?(for|against|abstain|none)\b["'»]?/gi,
         (_code, vote) => votes[vote.toLowerCase()])
-      .replace(/(?:\bguilt\s*[:=]\s*)?["'«]?\bshared\b["'»]?/gi, 'разделённая ответственность');
+      .replace(/(?:\bguilt\s*[:=]\s*)?["'«]?\bshared\b["'»]?/gi, 'обоюдная вина города и холдинга');
   }
 
   function mergeAnalysis(previous, report) {
@@ -520,6 +520,7 @@
         this.draft.scenarioId = scenarioId;
         this.syncSettingsToScenario();
         this.saveDraft();
+        if (this.selectedRole) this.selectRole(this.selectedRole);
       }
       this.renderScenarios();
       $('main-info-col').scrollTop = 0;
@@ -596,6 +597,7 @@
             this.draft.scenarioId = chosenId;
             this.syncSettingsToScenario();
             this.saveDraft();
+            if (this.selectedRole) this.selectRole(this.selectedRole);
             this.navigate('settings');
             return;
           }
@@ -652,6 +654,8 @@
       $('final-ovos-details').hidden = true;
       $('final-cases').replaceChildren();
       $('final-cases').hidden = true;
+      $('final-fates').replaceChildren();
+      $('final-fates').hidden = true;
       $('final-protocol-body').replaceChildren();
       $('final-text-content').replaceChildren();
       $('consequence-photo').removeAttribute('src');
@@ -829,24 +833,79 @@
         ])),
       };
       this.syncSettingsToScenario();
+      const selected = this.roles.find(({ id }) => this.draft.selectedRole === id);
+      this.selectRole(selected?.id || this.roles[0].id);
       if (!this.scenariosCatalog) {
+        const gameId = this.game.game_id;
         void this.loadScenarios().then(() => {
-          if (this.game?.status === 'draft' && this.draft) {
-            this.syncSettingsToScenario();
-            if (this.selectedRole) this.selectRole(this.selectedRole);
+          if (this.game?.game_id !== gameId || this.game?.status !== 'draft' || !this.draft) return;
+          this.syncSettingsToScenario();
+          this.saveDraft();
+          if (!this.selectedRole) return;
+          const form = $('role-settings');
+          if (form?.contains(document.activeElement)) {
+            this.renderRoleBriefing(this.selectedRole);
+            this.updateBudgetFieldsInPlace(this.selectedRole);
+            this.renderSettingsNav();
+          } else {
+            this.selectRole(this.selectedRole);
           }
         }).catch(() => {});
       }
-      const selected = this.roles.find(({ id }) => this.draft.selectedRole === id);
-      this.selectRole(selected?.id || this.roles[0].id);
+    }
+
+    updateBudgetFieldsInPlace(roleId) {
+      const schema = this.calibratedRoleSchema || this.game?.scenario?.role_settings_schema;
+      const reserve = schema?.[roleId]?.pledged_rub_max;
+      const headerSpan = $('role-settings')?.querySelector('.funding-section .question-group-heading span');
+      if (headerSpan && Number.isInteger(reserve)) {
+        headerSpan.textContent = `${formatNumber.format(reserve / 1_000_000)} млн ₽`;
+      }
+      const capField = this.questionnaires?.[roleId]?.fields?.find((f) => f.id === 'max_money');
+      const number = $('question-max_money');
+      if (!capField?.number_range || !number) return;
+      const { minimum, maximum, unit } = capField.number_range;
+      number.min = minimum;
+      number.max = maximum;
+      const wrapper = number.closest('.range-question');
+      const slider = wrapper?.querySelector('input[type="range"]');
+      if (slider) {
+        slider.min = minimum;
+        slider.max = maximum;
+      }
+      const limits = wrapper?.querySelector('.range-limits');
+      if (limits?.children?.length === 2) {
+        limits.children[0].textContent = `${minimum} ${unit}`;
+        limits.children[1].textContent = `${maximum} ${unit}`;
+      }
+      const value = this.draft?.answers?.[roleId]?.max_money;
+      if (Number.isInteger(value)) {
+        number.value = value;
+        if (slider) {
+          slider.value = value;
+          const fraction = maximum === minimum ? 0 : (value - minimum) / (maximum - minimum);
+          slider.style.setProperty('--fill', `${fraction * 100}%`);
+        }
+        number.removeAttribute('aria-invalid');
+      }
     }
 
     syncSettingsToScenario() {
       const baseQ = structuredClone(this.game.scenario.questionnaires);
       const baseSchema = structuredClone(this.game.scenario.role_settings_schema || {});
       const scenarioId = this.draft?.scenarioId || this.game.scenario.scenario_id;
+      const prevScenarioId = this.draft?.activeBudgetScenarioId;
+      if (this.draft && prevScenarioId && prevScenarioId !== scenarioId) {
+        this.draft.maxMoneyByScenario = this.draft.maxMoneyByScenario || {};
+        this.draft.maxMoneyByScenario[prevScenarioId] = Object.fromEntries(
+          Object.keys(baseQ)
+            .filter((roleId) => Number.isInteger(this.draft.answers?.[roleId]?.max_money))
+            .map((roleId) => [roleId, this.draft.answers[roleId].max_money]),
+        );
+      }
       const card = this.scenarioCard(scenarioId);
       if (card?.budgets_millions) {
+        const savedForScenario = this.draft?.maxMoneyByScenario?.[scenarioId];
         for (const roleId of Object.keys(baseQ)) {
           const budget = card.budgets_millions[roleId];
           if (budget === undefined) continue;
@@ -856,12 +915,20 @@
             capField.number_range.maximum = budget;
             capField.label = `Потолок собственного взноса в смету (резерв роли: ${formatNumber.format(budget)} млн ₽)`;
             if (baseQ[roleId].defaults) baseQ[roleId].defaults.max_money = budget;
-            const prevCap = this.draft?.answers?.[roleId]?.max_money;
-            if (Number.isInteger(prevCap) && prevCap > budget) {
-              this.draft.answers[roleId].max_money = budget;
+            if (this.draft?.answers?.[roleId]) {
+              const restored = savedForScenario?.[roleId];
+              if (Number.isInteger(restored)) {
+                this.draft.answers[roleId].max_money = Math.min(restored, budget);
+              } else {
+                const prevCap = this.draft.answers[roleId].max_money;
+                if (Number.isInteger(prevCap) && prevCap > budget) {
+                  this.draft.answers[roleId].max_money = budget;
+                }
+              }
             }
           }
         }
+        if (this.draft) this.draft.activeBudgetScenarioId = scenarioId;
       }
       this.questionnaires = baseQ;
       this.calibratedRoleSchema = baseSchema;

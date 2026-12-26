@@ -120,7 +120,13 @@ def render_profile(profile, state, speaker):
     return "\n".join(lines)
 
 
-def render_player_levers(speaker: str, levers_config: list[dict], current_levers: dict) -> str:
+def render_player_levers(
+    speaker: str,
+    levers_config: list[dict],
+    current_levers: dict,
+    *,
+    lever_overrides: dict | None = None,
+) -> str:
     """Отображает компактную сводку полномочий конкретного игрока."""
     owned = [lev for lev in levers_config if is_owner(lev["owner"], speaker)]
     if not owned:
@@ -129,7 +135,7 @@ def render_player_levers(speaker: str, levers_config: list[dict], current_levers
     lines = ["ВАШИ ПАРАМЕТРЫ ПРОЕКТА (меняются через own_conditions):"]
     for lev in owned:
         curr_val = current_levers.get(lev["id"], lev.get("default"))
-        effect = lev.get("effect_hint") or lever_effect_summary(lev["id"])
+        effect = lev.get("effect_hint") or lever_effect_summary(lev["id"], lever_overrides=lever_overrides)
         cost_info = (
             f"; эффект на бюджет: {effect}"
             if effect
@@ -152,7 +158,14 @@ def render_player_levers(speaker: str, levers_config: list[dict], current_levers
     return "\n".join(lines)
 
 
-def render_other_levers(speaker: str, levers_config: list[dict], current_levers: dict, player_ids: dict[str, str]) -> str:
+def render_other_levers(
+    speaker: str,
+    levers_config: list[dict],
+    current_levers: dict,
+    player_ids: dict[str, str],
+    *,
+    lever_overrides: dict | None = None,
+) -> str:
     """Отображает чужие рычаги с точным владельцем (имя и player_id для condition_demands)."""
     others = [lev for lev in levers_config if not is_owner(lev["owner"], speaker)]
     if not others:
@@ -169,7 +182,7 @@ def render_other_levers(speaker: str, levers_config: list[dict], current_levers:
             constraints.append(f"значения: {lev['allowed']}")
         if "min_value" in lev or "max_value" in lev:
             constraints.append(f"диапазон: {lev.get('min_value')}–{lev.get('max_value')}")
-        effect = lev.get("effect_hint") or lever_effect_summary(lev["id"])
+        effect = lev.get("effect_hint") or lever_effect_summary(lev["id"], lever_overrides=lever_overrides)
         if effect:
             constraints.append(effect)
         constraints_str = f"; {'; '.join(constraints)}" if constraints else ""
@@ -214,11 +227,12 @@ def render_state(state: dict, levers_config: list[dict], total_cost: float) -> s
 
     lines = [calc_block, "\nДОСКА УСЛОВИЙ ПРОТОКОЛА:"]
     current_levers = state.get("levers", {})
+    lever_overrides = state.get("lever_effect_overrides")
     for lev in levers_config:
         lid = lev["id"]
         val = current_levers.get(lid, lev.get("default"))
         owner = lev["owner"]
-        effect = lev.get("effect_hint") or lever_effect_summary(lid)
+        effect = lev.get("effect_hint") or lever_effect_summary(lid, lever_overrides=lever_overrides)
         cost_note = (
             f", {effect}"
             if effect
@@ -273,12 +287,13 @@ def render_draft_treaty(state: dict, levers_config: list[dict], total_cost: floa
 
     lines.append("\n2. Условия реализации:")
     current_levers = state.get("levers", {})
+    lever_overrides = state.get("lever_effect_overrides")
     for lev in levers_config:
         lid = lev["id"]
         val = current_levers.get(lid, lev.get("default"))
         owner = lev["owner"]
         desc = lev.get("description", "")
-        effect = lev.get("effect_hint") or lever_effect_summary(lid)
+        effect = lev.get("effect_hint") or lever_effect_summary(lid, lever_overrides=lever_overrides)
         cost_info = (
             f", {effect}"
             if effect

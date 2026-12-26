@@ -362,6 +362,7 @@ def forecast(
             repeat_accident=repeat_accident,
             esg=esg,
             political=political,
+            opposes={role: protocol.opposes(role) for role in ROLE_LABELS},
             lever_overrides=lever_overrides,
             economy_preset_id=economy_preset_id,
         )

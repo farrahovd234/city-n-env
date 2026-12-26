@@ -276,7 +276,10 @@ def register_session_routes(app, games):
             raise error(
                 409, "SETTINGS_LOCKED", "Настройки зафиксированы после запуска."
             )
-        values, errors = validate_setup_settings(settings)
+        values, errors = validate_setup_settings(
+            settings,
+            fallback_scenario_id=session.current_scenario_id(),
+        )
         if errors:
             raise error(422, "INVALID_SETTINGS", "Проверьте настройки ролей.", errors)
         session.state["settings"] = values

@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Strict
 
 from consequences_model import forecast
 from consequences_model.catalog import HORIZON_MONTHS, TIMELINE_MONTHS
-from economy import lever_cost_rub, lever_effect_summary, spent_on_role_levers_rub
+from economy import lever_cost_rub, spent_on_role_levers_rub
 from negotiation_game.defaults import get_default_levers
 from negotiation_game.ovos import assess_procedural_ovos
 from negotiation_game.rules import is_owner
@@ -117,6 +117,34 @@ class QuestionnaireField(BaseModel):
 class Questionnaire(BaseModel):
     fields: list[QuestionnaireField]
     defaults: dict[str, Answer]
+
+
+class RoleBriefing(BaseModel):
+    hook_ui: str
+    goal_title_ui: str
+    kpi_goal_ui: str
+    focus_metrics: list[str]
+
+
+class ScenarioCard(BaseModel):
+    id: str
+    title: str
+    tagline: str
+    difficulty: str
+    difficulty_label: str
+    prologue_ui: str
+    dilemma_ui: str
+    economy_preset_id: str
+    project_cost_millions: int
+    budgets_millions: dict[str, int]
+    total_reserves_millions: int
+    aggravating_conditions_ui: list[str]
+    role_briefings: dict[str, RoleBriefing]
+
+
+class ScenariosResponse(BaseModel):
+    default_scenario: str
+    scenarios: list[ScenarioCard]
 
 
 class Scenario(BaseModel):
@@ -311,11 +339,8 @@ def questionnaire_levers(scenario_id: str | None = None) -> list[dict]:
     lever_overrides = scenario_lever_overrides(resolved)
     minimum, maximum = TIMELINE_MONTHS
     result = []
-    for lever in LEVERS:
-        updated = {**lever, "cost": int(lever_cost_rub(lever["id"], lever_overrides=lever_overrides))}
-        effect = lever_effect_summary(lever["id"], lever_overrides=lever_overrides)
-        if effect:
-            updated["effect_hint"] = effect
+    for lever in get_default_levers(lever_overrides=lever_overrides):
+        updated = {**lever, "cost": int(lever["cost"])}
         if lever["id"] == "timeline":
             updated["min_value"] = minimum
             updated["max_value"] = maximum
@@ -331,11 +356,16 @@ def spent_on_conditions(role_id: str, values: dict, *, scenario_id: str | None =
     return spent_on_role_levers_rub(role_id, values, lever_overrides=lever_overrides)
 
 
-def validate_setup_settings(settings: SetupSettings) -> tuple[dict, list]:
+def validate_setup_settings(
+    settings: SetupSettings,
+    *,
+    fallback_scenario_id: str | None = None,
+) -> tuple[dict, list]:
+    requested_scenario = settings.scenario_id if settings.scenario_id is not None else fallback_scenario_id
     try:
-        scenario_id = resolve_scenario_id(settings.scenario_id)
+        scenario_id = resolve_scenario_id(requested_scenario)
     except KeyError:
-        return {}, [{"path": ["scenario_id"], "message": f"Неизвестный сценарий: {settings.scenario_id!r}."}]
+        return {}, [{"path": ["scenario_id"], "message": f"Неизвестный сценарий: {requested_scenario!r}."}]
     questionnaires = questionnaires_for_scenario(scenario_id)
     if isinstance(settings, AutomaticSettings):
         answers = {role_id: data["defaults"] for role_id, data in questionnaires.items()}
