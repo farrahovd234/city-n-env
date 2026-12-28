@@ -56,7 +56,13 @@ def format_lever_effect_hint(
 
     if "when_true" in spec:
         effects = lever_effects_for_value(lever_id, True, lever_overrides=lever_overrides)
-        return f"при включении: {_format_role_deltas(effects)}" if effects else ""
+        if not effects:
+            return ""
+        text = f"при включении: {_format_role_deltas(effects)}"
+        if len(effects) >= 2:
+            net = sum(effects.values())
+            text += f" (итого в общую смету {_format_delta_millions(net)})"
+        return text
 
     if "by_value" in spec:
         parts = []
@@ -78,7 +84,10 @@ def format_lever_effect_hint(
             effects = lever_effects_for_value(lever_id, point, lever_overrides=lever_overrides)
             text = _format_role_deltas(effects) if effects else "0"
             parts.append(f"{point} мес.: {text}")
-        return "; ".join(parts)
+        summary = "; ".join(parts)
+        if lever_id == "timeline":
+            summary += " (чем больше срок, тем больше бюджет холдинга для взноса в смету)"
+        return summary
 
     return ""
 

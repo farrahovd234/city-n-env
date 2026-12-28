@@ -1755,6 +1755,17 @@
             acc.occurred ? 'metric-alert' : '',
           );
         }
+        const protest = ovos?.protest_risk;
+        if (protest && protest.risk_pct != null) {
+          const verdict = protest.rolled
+            ? (protest.occurred ? 'произошли' : 'не произошли')
+            : 'не разыграны';
+          addRow(
+            'Протесты и иски',
+            `${protest.risk_pct}% (${protest.label}) — ${verdict}`,
+            protest.occurred ? 'metric-alert' : '',
+          );
+        }
         container.append(list);
       }
 
@@ -1835,6 +1846,42 @@
           notes.push(
             `Проверка повторной аварии (seed ${acc.seed}): риск ${acc.risk_pct}% — ${acc.occurred ? 'произошла (+20% к потерям здоровья, штраф HLD −100 млн ₽)' : 'не произошла'}.`,
           );
+        }
+        const formatImpact = (val, unit = ' млн ₽', signed = true) => {
+          const num = Number(val);
+          if (!Number.isFinite(num) || num === 0) return null;
+          const prefix = num < 0 ? '−' : (signed ? '+' : '');
+          return `${prefix}${Math.abs(num)}${unit}`;
+        };
+        const formatEventEffects = (item) => {
+          const parts = [];
+          for (const [field, label] of [
+            ['fine_holding_mln', 'HLD'],
+            ['fine_region_mln', 'REG'],
+            ['fine_admin_mln', 'ADM'],
+          ]) {
+            const val = Number(item?.[field] || 0);
+            if (val) parts.push(`${label} −${Math.abs(val)} млн ₽`);
+          }
+          const esgText = formatImpact(item?.esg_penalty_mln);
+          if (esgText) parts.push(`ESG ${esgText}`);
+          const migText = formatImpact(item?.migration_penalty, ' чел.');
+          if (migText) parts.push(`миграция ${migText}`);
+          return parts.join(', ');
+        };
+        const protest = ovos.protest_risk;
+        if (protest?.rolled && protest.risk_pct > 0) {
+          notes.push(
+            `Проверка протестов и исков (seed ${protest.seed}): риск ${protest.risk_pct}% (${protest.label}) — ${protest.occurred ? `произошли (${formatEventEffects(protest)})` : 'не произошли'}.`,
+          );
+        }
+        const sabs = ovos.sabotages || {};
+        for (const item of Object.values(sabs)) {
+          if (!item?.triggered) continue;
+          const title = item.title || 'Кризисное событие';
+          const reason = item.reason ? `: ${item.reason}` : '';
+          const effects = formatEventEffects(item);
+          notes.push(`${title}${reason}${effects ? ` (${effects})` : ''}.`);
         }
         if (notes.length) {
           body.append(element('h3', 'Сработавшие события и проверки'));

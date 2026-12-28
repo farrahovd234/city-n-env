@@ -114,6 +114,8 @@ def fired_rules(
     outcome: dict[str, str],
     *,
     repeat_accident: dict[str, Any] | None = None,
+    protest_risk: dict[str, Any] | None = None,
+    sabotages: dict[str, dict[str, Any]] | None = None,
     config: dict[str, Any] | None = None,
 ) -> list[dict[str, str]]:
     rules = execution_rules(protocol, facts) + money_rules(protocol, facts, config=config)
@@ -125,5 +127,36 @@ def fired_rules(
             f"(seed {repeat_accident['seed']}).",
             SOURCE_FORMALIZATION,
         ))
+    if protest_risk and protest_risk.get("rolled") and protest_risk.get("occurred"):
+        esg_text = f"{protest_risk['esg_penalty_mln']:+g}".replace("-", "−")
+        mig_text = f"{protest_risk['migration_penalty']:+d}".replace("-", "−")
+        rules.append(rule(
+            "Протесты и иски",
+            f"При вероятности {protest_risk['risk_pct']}% ({protest_risk['label']}) вспыхнули протесты и забастовка: "
+            f"HLD −{protest_risk['fine_holding_mln']:g} млн ₽, REG −{protest_risk['fine_region_mln']:g} млн ₽, "
+            f"ADM −{protest_risk['fine_admin_mln']:g} млн ₽, ESG {esg_text} млн ₽, "
+            f"миграция {mig_text} чел. (seed {protest_risk['seed']}).",
+            SOURCE_FORMALIZATION,
+        ))
+    if sabotages:
+        for item in sabotages.values():
+            if not item.get("triggered"):
+                continue
+            effects = []
+            for field, label in (
+                ("fine_holding_mln", "HLD −"),
+                ("fine_region_mln", "REG −"),
+                ("fine_admin_mln", "ADM −"),
+            ):
+                val = float(item.get(field) or 0.0)
+                if val:
+                    effects.append(f"{label}{val:g} млн ₽")
+            esg_val = float(item.get("esg_penalty_mln") or 0.0)
+            if esg_val:
+                effects.append(f"ESG {esg_val:+g} млн ₽".replace("-", "−"))
+            title = str(item.get("title") or "Кризисное событие")
+            reason = str(item.get("reason") or "")
+            summary = f"{title} ({reason}): {', '.join(effects)}." if reason else f"{title}: {', '.join(effects)}."
+            rules.append(rule(title, summary, SOURCE_FORMALIZATION))
     rules.append(rule("Исход", f"Исход «{outcome['name']}»: {outcome['rule']}.", SOURCE_OUTCOMES))
     return rules

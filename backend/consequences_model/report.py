@@ -9,7 +9,7 @@ from economy.config import MILLION as MLN
 from .catalog import (CONDITIONS, FULL, GUILT, GUILT_LABELS, PARTIAL, PLANT_MODE,
                       RECONSTRUCTION_LABEL, RECONSTRUCTION_OWNER, ROLE_LABELS, SENSORS,
                       TARIFFS, TECHNOLOGY, TECHNOLOGY_LABELS, TIMELINE, VOTE_LABELS, WATER)
-from .config import water_max_months
+from .config import ovos_config, water_max_months
 from .protocol import meets_funding_threshold
 
 
@@ -123,6 +123,18 @@ def render_report(result: dict[str, Any]) -> str:
                              f"seed `{acc['seed']}` — **{verdict}**.")
             else:
                 lines.append(f"- **Повторная авария:** риск {acc['risk_pct']}% ({acc['label']}).")
+        protest = (result.get("ovos_review") or {}).get("protest_risk") or {}
+        if protest.get("risk_pct") is not None:
+            if protest.get("rolled"):
+                verdict = "произошли" if protest.get("occurred") else "не произошли"
+                lines.append(f"- **Протесты и забастовки:** риск {protest['risk_pct']}% ({protest['label']}), "
+                             f"seed `{protest['seed']}` — **{verdict}**.")
+            else:
+                lines.append(f"- **Протесты и забастовки:** риск {protest['risk_pct']}% ({protest['label']}).")
+        sabs = (result.get("ovos_review") or {}).get("sabotages") or {}
+        for item in sabs.values():
+            if item.get("triggered"):
+                lines.append(f"- **{item['title']}:** сработало ({item['reason']}).")
 
         has_scenario_delta = any(
             result["kpis"][role].get("scenario_delta_mln") for role in ROLE_LABELS
@@ -259,6 +271,8 @@ def render_herald_text(result: dict[str, Any]) -> str:
     ovos_challenge = ovos.get("challenge") or {}
     pdk_breach = ovos.get("pdk_breach") or {}
     repeat_accident = ovos.get("repeat_accident") or {}
+    protest_risk = ovos.get("protest_risk") or {}
+    sabotages = ovos.get("sabotages") or {}
     if ovos_challenge.get("triggers") and month is not None:
         sentences.append(
             f"Надзорные претензии и оспаривание ОВОС задержали ввод очистных ещё на {ovos_challenge['delay_months']} мес."
@@ -279,6 +293,17 @@ def render_herald_text(result: dict[str, Any]) -> str:
             "Спустя несколько лет после запуска произошла повторная авария со вторичным сбросом: "
             "она усилила ущерб здоровью горожан и обернулась внеплановым штрафом для предприятия."
         )
+    ovos_cfg = ovos_config()
+    if protest_risk.get("occurred"):
+        sentences.append(str(ovos_cfg["protest_risk"]["herald"]))
+    sab_cfg = ovos_cfg["sabotages"]
+    for key, item in sabotages.items():
+        if not item.get("triggered"):
+            continue
+        meta = sab_cfg.get(key) or (ovos_cfg["no_pdk_inspection"] if key == "no_pdk_inspection" else {})
+        herald_line = meta.get("herald")
+        if herald_line:
+            sentences.append(str(herald_line))
     if conditions.get(PLANT_MODE) == FULL and (month is None or month > 24):
         sentences.append("Затяжной режим работы комбината на 70% мощности заметно ударил по деловой активности и доходам города.")
 

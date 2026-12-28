@@ -7,7 +7,7 @@ from typing import Any
 
 from scenarios import get_scenario
 
-from .catalog import (CONDITIONS, FULL, GUILT, NGO, NONE, OUTCOMES, PARTIAL, PLANT_MODE, PUBLIC_OVERSIGHT,
+from .catalog import (CONDITIONS, FULL, GUILT, HOLDING, NGO, NONE, OUTCOMES, PARTIAL, PLANT_MODE, PUBLIC_OVERSIGHT,
                       RECONSTRUCTION_OWNER, RESIDENTS, ROLE_LABELS, SENSORS, STANDALONE_CONDITIONS,
                       TECHNOLOGY, TECHNOLOGY_BASIC, WATER)
 from .config import (active_model_version, execution_config, fates_config, horizon_months,
@@ -16,7 +16,8 @@ from .explain import fired_rules
 from .fates import build_role_fates
 from .metrics import (build_public_discussion_protocol, compute_esg, compute_health, compute_kpis,
                       compute_migration_and_capital, compute_political_statuses, derive_seed,
-                      evaluate_ovos_challenge, evaluate_pdk_breach, evaluate_repeat_accident)
+                      evaluate_ovos_challenge, evaluate_pdk_breach, evaluate_protest_risk,
+                      evaluate_repeat_accident, evaluate_sabotages)
 from .protocol import Protocol, meets_funding_threshold, read_protocol
 from .report import render_herald_text, render_report
 from .scenario_kpi import apply_scenario_kpis
@@ -284,6 +285,16 @@ def forecast(
         config=model_cfg,
     )
     facts["repeat_accident_occurred"] = bool(repeat_accident["occurred"])
+    protest_risk = evaluate_protest_risk(
+        accepted=protocol.accepted,
+        acting=facts["acting"],
+        support=facts["support"],
+        commissioning_month=facts["month"],
+        pdk_breached=pdk_breach["breached"],
+        seed=resolved_seed,
+        roll_events=roll_events,
+        config=model_cfg,
+    )
     gold_candidate = (
         "open_river"
         if (protocol.accepted and _is_open_river_gold(facts, config=model_cfg))
@@ -301,16 +312,34 @@ def forecast(
         acting=facts["acting"],
         support=facts["support"],
         commissioning_month=facts["month"],
+        protest_risk=protest_risk,
         config=model_cfg,
     )
     facts["net_migration"] = migration["net_migration"]
     outcome = choose_outcome(protocol, facts, config=model_cfg)
+    opposes = {role: protocol.opposes(role) for role in ROLE_LABELS}
+    sabotages = evaluate_sabotages(
+        accepted=protocol.accepted,
+        acting=facts["acting"],
+        commissioning_month=facts["month"],
+        contributions_paid_rub=contributions_paid_rub,
+        total_cost_rub=protocol.total_cost,
+        ovos_challenge_level=ovos_challenge["level"],
+        pdk_breached=pdk_breach["breached"],
+        net_migration=migration["net_migration"],
+        config=model_cfg,
+    )
     esg = compute_esg(
         accepted=protocol.accepted,
         acting=facts["acting"],
         guilt=facts["guilt"],
         ovos_challenge_level=ovos_challenge["level"],
         lost_health=health["lost_health"],
+        commissioning_month=facts["month"],
+        pdk_breached=pdk_breach["breached"],
+        protest_occurred=protest_risk["occurred"],
+        holding_opposed=opposes.get(HOLDING, False),
+        sabotages=sabotages,
         config=model_cfg,
     )
     political = compute_political_statuses(
@@ -338,6 +367,9 @@ def forecast(
         pdk_breach=pdk_breach,
         repeat_accident=repeat_accident,
         esg=esg,
+        protest_risk=protest_risk,
+        sabotages=sabotages,
+        opposes=opposes,
         config=model_cfg,
         lever_overrides=lever_overrides,
     )
@@ -377,6 +409,9 @@ def forecast(
         ovos_challenge=ovos_challenge,
         pdk_breach=pdk_breach,
         repeat_accident=repeat_accident,
+        protest_risk=protest_risk,
+        sabotages=sabotages,
+        config=model_cfg,
     )
     role_fates = build_role_fates(
         acting=facts["acting"],
@@ -410,6 +445,8 @@ def forecast(
             "challenge": ovos_challenge,
             "pdk_breach": pdk_breach,
             "repeat_accident": repeat_accident,
+            "protest_risk": protest_risk,
+            "sabotages": sabotages,
         },
         "metrics": {
             "health": health,
@@ -421,7 +458,11 @@ def forecast(
         "role_fates": role_fates,
         "public_discussion_protocol": public_discussion_protocol,
         "explanation": {
-            "rules": fired_rules(protocol, facts, outcome, repeat_accident=repeat_accident, config=model_cfg),
+            "rules": fired_rules(
+                protocol, facts, outcome,
+                repeat_accident=repeat_accident, protest_risk=protest_risk,
+                sabotages=sabotages, config=model_cfg,
+            ),
             "without_role": without_role,
         },
         "warnings": list(protocol.warnings),

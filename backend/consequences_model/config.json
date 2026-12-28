@@ -75,6 +75,81 @@
     "pdk_breach": {
       "min_coverage": 0.90,
       "fine_mln": 30.0
+    },
+    "protest_risk": {
+      "protected_by_moratorium": 0,
+      "nedostroy_no_moratorium": 80,
+      "nedostroy_with_moratorium": 45,
+      "rejected_protocol": 65,
+      "no_resident_support": 55,
+      "unmet_conditions": 30,
+      "calm": 10,
+      "fine_holding_mln": 100.0,
+      "fine_region_mln": 40.0,
+      "fine_admin_mln": 30.0,
+      "migration_penalty": -500,
+      "esg_penalty_mln": -20.0,
+      "labels": {
+        "protected_by_moratorium": "защищён мораторием",
+        "nedostroy_no_moratorium": "критический (недострой без моратория)",
+        "nedostroy_with_moratorium": "повышенный (недострой)",
+        "rejected_protocol": "высокий (протокол отклонён)",
+        "no_resident_support": "высокий (жители не поддержали)",
+        "unmet_conditions": "умеренный (без моратория)",
+        "calm": "низкий"
+      },
+      "herald": "Без действующего моратория вспыхнули протесты, забастовка на комбинате и коллективные иски: конфликт ударил по прибыли предприятия, бюджетам властей и оттоку жителей."
+    },
+    "no_pdk_inspection": {
+      "title": "Внеплановая проверка (нет плана ПДК)",
+      "criterion": "Внеплановая проверка (нет плана ПДК)",
+      "reason": "работа на 100% мощности без НДТ и плана снижения ПДК",
+      "herald": "Отсутствие плана снижения ПДК при работе на полной мощности без НДТ обернулось внеплановой проверкой надзора и штрафами.",
+      "fine_holding_mln": 60.0,
+      "fine_region_mln": 30.0
+    },
+    "sabotage_inactive_note": "условия кризиса не наступили",
+    "sabotages": {
+      "workforce_flight": {
+        "title": "Бегство кадров",
+        "criterion": "Бегство кадров с комбината",
+        "herald": "На фоне оттока жителей с комбината началось бегство квалифицированных кадров, что обернулось срывом графиков и крупными убытками предприятия.",
+        "reasons": {
+          "critical_migration": "критический отток жителей ({net_migration} чел.)",
+          "prolonged_plant_70": "затяжной режим 70% ({build_months} мес.) и отток ({net_migration} чел.)"
+        },
+        "migration_threshold": -6000,
+        "migration_threshold_plant_70": -4000,
+        "fine_holding_mln": 120.0,
+        "esg_penalty_mln": -20.0,
+        "fine_region_mln": 40.0,
+        "fine_admin_mln": 20.0
+      },
+      "federal_audit_strike": {
+        "title": "Федеральная ревизия региона",
+        "criterion": "Федеральная ревизия региона",
+        "herald": "Федеральный центр назначил ревизию регионального бюджета и секвестрировал часть трансфертов.",
+        "reasons": {
+          "nedostroy": "срыв ввода очистных (недострой / нет соглашения)",
+          "low_region_share": "вклад региона {reg_share:.0%} ниже {min_share:.0%} при экологическом срыве"
+        },
+        "min_region_share": 0.15,
+        "fine_region_mln": 180.0,
+        "fine_holding_mln": 20.0
+      },
+      "regulator_shutdown": {
+        "title": "Экологический стоп-кран (90 сут.)",
+        "criterion": "Экологический стоп-кран (90 сут.)",
+        "herald": "Надзорные органы добились принудительной остановки части цехов комбината на 90 суток.",
+        "reasons": {
+          "no_agreement": "нет соглашения о реконструкции при отсутствии контроля и плана ПДК",
+          "low_holding_share": "вклад холдинга {hld_share:.0%} ниже {min_share:.0%} при срыве контроля/ПДК"
+        },
+        "min_holding_share": 0.30,
+        "fine_holding_mln": 120.0,
+        "esg_penalty_mln": -20.0,
+        "fine_region_mln": 30.0
+      }
     }
   },
   "esg_mln": {
@@ -85,7 +160,11 @@
     "no_transparency": -50.0,
     "critical_ovos": -40.0,
     "high_health_loss": -40.0,
-    "high_health_loss_threshold": 10000
+    "high_health_loss_threshold": 10000,
+    "nedostroy": -50.0,
+    "pdk_breach": -30.0,
+    "no_pdk_plan": -30.0,
+    "holding_opposition": -30.0
   },
   "political": {
     "mayor_critical_migration": -5000,
@@ -108,7 +187,15 @@
       "profit_70_per_month": 7.0,
       "profit_nedostroy_after_48_per_month": 5.0,
       "nedostroy_transition_months": 48,
-      "guilt_fine": 40.0
+      "guilt_fine": 40.0,
+      "nedostroy_fine": 100.0,
+      "migration_threshold": -1000,
+      "migration_loss_per_1000": 15.0,
+      "migration_loss_cap": 200.0,
+      "health_liability_base": 0.05,
+      "health_liability_severe": 0.15,
+      "health_liability_guilt_multiplier": 1.5,
+      "opposition_fine": 120.0
     },
     "city_administration": {
       "commissioning_savings": 100.0,
@@ -121,7 +208,12 @@
       "tax_nedostroy_after_48_per_month": 2.5,
       "nedostroy_transition_months": 48,
       "tax_ndt_bonus": 40.0,
-      "health_damage_share": 0.30
+      "health_damage_share": 0.30,
+      "migration_threshold": -1000,
+      "migration_loss_per_1000": 10.0,
+      "migration_loss_cap": 150.0,
+      "capital_loss_share": 0.25,
+      "opposition_fine": 280.0
     },
     "city_residents": {
       "clean_water_wellbeing": 200.0,
@@ -133,7 +225,8 @@
       "ndt_bonus": 100.0,
       "min_risk_bonus": 50.0,
       "no_sensors_penalty": 100.0,
-      "no_oversight_penalty": 80.0
+      "no_oversight_penalty": 80.0,
+      "nedostroy_penalty": 50.0
     }
   }
 }
