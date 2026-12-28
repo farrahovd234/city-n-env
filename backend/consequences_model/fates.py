@@ -367,11 +367,11 @@ def _region_fate(
     ):
         causes = []
         if commissioning_month is None:
-            causes.append("сорвана стройка")
+            causes.append("недострой")
         if ovos_level == "critical" and lost_health > health_critical:
             causes.append("провал ОВОС и массовый ущерб")
         if pdk_breached and lost_health > health_critical:
-            causes.append("срыв ПДК и массовый ущерб")
+            causes.append("срыв ПДК при массовом ущербе" if commissioning_month is None else "срыв ПДК и массовый ущерб")
         if acc_occurred and not has_sensors and not has_oversight and guilt != GUILT_ON_HOLDING:
             causes.append("повторная авария без контроля")
         return _card(

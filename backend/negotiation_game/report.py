@@ -4,6 +4,7 @@
 изменяют состояние.
 """
 
+from consequences_model.config import execution_config, merge_model_config
 from economy import lever_effect_summary
 
 from .rules import contribution_limit, is_owner, project_funding
@@ -338,17 +339,32 @@ def render_voter_checklist(speaker: str, profile: dict, state: dict, levers_conf
     base_budget = profile.get("money", 0)
 
     collected, deficit = project_funding(state, total_cost)
-    coverage_pct = round(collected / total_cost * 100) if total_cost else 100
+    coverage_ratio = (collected / total_cost) if total_cost > 0 else 1.0
+    coverage_pct = round(coverage_ratio * 100)
+    consequences_overrides = state.get("consequences_overrides")
+    exec_cfg = (
+        merge_model_config(consequences_overrides)["execution"]
+        if consequences_overrides
+        else execution_config()
+    )
+    min_build_ratio = float(exec_cfg["min_coverage_to_build"])
+    min_build_pct = round(min_build_ratio * 100)
 
     limit = contribution_limit(p_state)
     financial_line = (f"Доля в управлении: {my_share:g}% (минимум: {attrs.get('min_share', 0):g}%)."
                       if limit is None else f"Доступно на взнос с учётом анкеты: {format_money(limit)}.")
     deficit_info = "ПОЛНОСТЬЮ ЗАКРЫТ (100% средств обеспечено)"
     if deficit > 0:
-        deficit_info = (
-            f"собрано {coverage_pct}% сметы, дефицит {format_money(deficit)} "
-            "(принятие с умеренным дефицитом лучше полного срыва проекта, хоть и влияет на сроки)"
-        )
+        if coverage_ratio < min_build_ratio:
+            deficit_info = (
+                f"КРИТИЧЕСКИЙ НЕДОБОР: собрано {coverage_pct}% сметы, дефицит {format_money(deficit)} "
+                f"(ниже порога {min_build_pct}% — даже при принятии протокола стройка НЕ начнётся, гарантированный недострой!)"
+            )
+        else:
+            deficit_info = (
+                f"собрано {coverage_pct}% сметы, дефицит {format_money(deficit)} "
+                "(принятие с умеренным дефицитом лучше полного срыва проекта, хоть и сдвигает сроки)"
+            )
 
     lines = [
         f"ПЕРСОНАЛЬНЫЙ ЧЕК-ЛИСТ ДЛЯ СТОРОНЫ «{speaker}»:",
@@ -430,7 +446,12 @@ def render_history(history: list, *, recent_limit: int | None = None) -> str:
                     counter = f" на {a['counter_to']}" if a.get("counter_to") else ""
                     prefix = f"Встречное требование{d_id} ({counter.strip()})" if counter else f"Требование{d_id}"
                     if d_type == "pledge":
-                        details.append(f"{prefix} к {t_p}: взнос {format_money(a.get('value'))}")
+                        clamp_note = (
+                            f" (ограничено бюджетом с {format_money(a['clamped_from'])})"
+                            if a.get("clamped_from") is not None
+                            else ""
+                        )
+                        details.append(f"{prefix} к {t_p}: взнос {format_money(a.get('value'))}{clamp_note}")
                     else:
                         val_str = "вкл" if a.get("value") is True else ("выкл" if a.get("value") is False else str(a.get("value")))
                         details.append(f"{prefix} к {t_p}: {a.get('title')} ({val_str})")
@@ -448,8 +469,15 @@ def render_history(history: list, *, recent_limit: int | None = None) -> str:
                     )
                 elif kind == "REJECTED":
                     details.append(f"ОТКЛОНЕНО: {a.get('reason')}")
+                elif kind == "AUTO_FIX":
+                    continue
 
-            detail_str = f" [{'; '.join(details)}]" if details else ""
+            if details:
+                detail_str = f" [{'; '.join(details)}]"
+            elif action.get("status") == "position_preserved":
+                detail_str = " [заявление не внесено в протокол — подпись не поставлена]"
+            else:
+                detail_str = " [в протокол ничего нового не внесено]"
             msg = action.get("message", "").strip()
             if compact and len(msg) > 140:
                 msg = msg[:137].rstrip() + "..."
