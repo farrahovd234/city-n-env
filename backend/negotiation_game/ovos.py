@@ -41,7 +41,9 @@ def assess_procedural_ovos(state: dict[str, Any], total_cost: float) -> dict[str
     consequences_overrides = state.get("consequences_overrides")
     model_cfg = merge_model_config(consequences_overrides) if consequences_overrides else None
     ovos_cfg = model_cfg["ovos"] if model_cfg is not None else ovos_config()
+    execution_cfg = model_cfg["execution"] if model_cfg is not None else merge_model_config({})["execution"]
     pdk_min_coverage = float(ovos_cfg["pdk_breach"]["min_coverage"])
+    build_min_coverage = float(execution_cfg["min_coverage_to_build"])
 
     # Активные меры для оценки вероятности повторной аварии (без броска RNG).
     active_levers: set[str] = set()
@@ -120,6 +122,11 @@ def assess_procedural_ovos(state: dict[str, Any], total_cost: float) -> dict[str
     ]
 
     warnings: list[str] = []
+    if coverage < build_min_coverage:
+        warnings.append(
+            f"Критический дефицит сметы ({coverage:.0%} < {build_min_coverage:.0%}): "
+            "даже при принятии протокола стройка НЕ начнётся (гарантированный недострой)."
+        )
     if not open_sensors and not public_oversight:
         warnings.append(
             "Критический риск оспаривания ОВОС: отсутствуют и открытые датчики 24/7, и общественный контроль приёмки "

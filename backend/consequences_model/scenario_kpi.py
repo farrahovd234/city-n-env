@@ -117,6 +117,7 @@ def apply_scenario_kpis(
     repeat_accident: dict[str, Any],
     esg: dict[str, Any],
     political: dict[str, str],
+    opposes: dict[str, bool] | None = None,
     lever_overrides: dict[str, Any] | None = None,
     economy_preset_id: str | None = None,
 ) -> dict[str, dict[str, Any]]:
@@ -174,7 +175,13 @@ def apply_scenario_kpis(
         if rule_type == "remaining_multiplier":
             req_accepted = bool(rule.get("require_accepted", False))
             req_commissioned = bool(rule.get("require_commissioned", False))
-            if (not req_accepted or accepted) and (not req_commissioned or commissioning_month is not None):
+            req_not_opposed = bool(rule.get("require_not_opposed", False))
+            role_opposed = bool((opposes or {}).get(role_id, False))
+            if (
+                (not req_accepted or accepted)
+                and (not req_commissioned or commissioning_month is not None)
+                and (not req_not_opposed or not role_opposed)
+            ):
                 remaining_mln = _effective_remaining_mln(
                     role_id=role_id,
                     budgets_rub=budgets_rub,
@@ -187,6 +194,8 @@ def apply_scenario_kpis(
                 capped = min(remaining_mln, float(cap)) if cap is not None else remaining_mln
                 delta_mln = round(capped * float(rule["multiplier"]), 1)
                 triggered = delta_mln != 0.0
+            elif req_not_opposed and role_opposed and rule.get("miss_label"):
+                effect_label = str(rule["miss_label"])
         elif rule_type == "condition_delta":
             all_clauses = rule.get("all") or []
             any_clauses = rule.get("any") or []

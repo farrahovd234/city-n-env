@@ -2,6 +2,8 @@
 
 import argparse
 from contextlib import contextmanager
+import logging
+from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import socket
@@ -96,7 +98,27 @@ def main() -> int:
     load_dotenv(PROJECT_ROOT / ".env")
 
     def serve():
-        print(f"Город N: http://{LOCAL_HOST}:{args.port}/", flush=True)
+        log_dir = PROJECT_ROOT / "backend" / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_file = log_dir / "game.log"
+        formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+        file_handler = RotatingFileHandler(
+            log_file,
+            maxBytes=5 * 1024 * 1024,
+            backupCount=3,
+            encoding="utf-8",
+        )
+        file_handler.setFormatter(formatter)
+        stream_handler = logging.StreamHandler(sys.stdout)
+        stream_handler.setFormatter(formatter)
+        for logger_name in ("negotiation_game", "web_backend", "consequences_model"):
+            app_logger = logging.getLogger(logger_name)
+            app_logger.setLevel(logging.INFO)
+            if not app_logger.handlers:
+                app_logger.addHandler(stream_handler)
+                app_logger.addHandler(file_handler)
+                app_logger.propagate = False
+        print(f"Город N: http://{LOCAL_HOST}:{args.port}/ (логи: {log_file})", flush=True)
         uvicorn.run("web_backend.app:app", host=LOCAL_HOST, port=args.port, workers=1)
 
     try:

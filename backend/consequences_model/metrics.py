@@ -249,6 +249,173 @@ def evaluate_repeat_accident(
     }
 
 
+_PROTEST_SEED_SALT = 0x50524F54
+
+
+def evaluate_protest_risk(
+    *,
+    accepted: bool,
+    acting: set[str],
+    support: dict[str, bool],
+    commissioning_month: int | None,
+    pdk_breached: bool,
+    seed: int,
+    roll_events: bool,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """3.3.4. Риск забастовок, протестов и коллективных исков (рычаг protest_moratorium)."""
+    ovos_cfg = config["ovos"] if config is not None else ovos_config()
+    cfg = ovos_cfg["protest_risk"]
+    labels = cfg["labels"]
+    has_moratorium = MORATORIUM in acting
+    if not accepted:
+        key = "rejected_protocol"
+    elif commissioning_month is None:
+        key = "nedostroy_with_moratorium" if has_moratorium else "nedostroy_no_moratorium"
+    elif has_moratorium:
+        key = "protected_by_moratorium"
+    elif not support.get(RESIDENTS):
+        key = "no_resident_support"
+    elif pdk_breached or TARIFFS not in acting:
+        key = "unmet_conditions"
+    else:
+        key = "calm"
+    risk_pct, label = int(cfg[key]), str(labels[key])
+
+    protest_seed = seed ^ _PROTEST_SEED_SALT
+    occurred = False
+    rolled = False
+    if roll_events and risk_pct > 0:
+        rolled = True
+        occurred = random.Random(protest_seed).random() < (risk_pct / 100.0)
+    elif roll_events and risk_pct == 0:
+        rolled = True
+        occurred = False
+
+    fine_holding = float(cfg["fine_holding_mln"]) if occurred else 0.0
+    fine_region = float(cfg["fine_region_mln"]) if occurred else 0.0
+    fine_admin = float(cfg["fine_admin_mln"]) if occurred else 0.0
+    migration_penalty = int(cfg["migration_penalty"]) if occurred else 0
+    esg_penalty = float(cfg["esg_penalty_mln"]) if occurred else 0.0
+
+    return {
+        "protected": has_moratorium and accepted and commissioning_month is not None,
+        "risk_pct": risk_pct,
+        "label": label,
+        "rolled": rolled,
+        "occurred": occurred,
+        "seed": protest_seed if rolled else None,
+        "fine_holding_mln": fine_holding,
+        "fine_region_mln": fine_region,
+        "fine_admin_mln": fine_admin,
+        "migration_penalty": migration_penalty,
+        "esg_penalty_mln": esg_penalty,
+    }
+
+
+def evaluate_sabotages(
+    *,
+    accepted: bool,
+    acting: set[str],
+    commissioning_month: int | None,
+    contributions_paid_rub: dict[str, float],
+    total_cost_rub: float,
+    ovos_challenge_level: str,
+    pdk_breached: bool,
+    net_migration: int,
+    config: dict[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """3.3.5. Кризисные события и саботажи (связи переменных против HLD и REG)."""
+    ovos_cfg = config["ovos"] if config is not None else ovos_config()
+    sab_cfg = ovos_cfg["sabotages"]
+    insp_cfg = ovos_cfg["no_pdk_inspection"]
+    horizon = int(config["horizon_months"]) if config is not None else horizon_months()
+    build_months = commissioning_month if commissioning_month is not None else horizon
+
+    has_plant_70 = PLANT_MODE in acting
+    has_ndt = TECHNOLOGY in acting
+    has_sensors = SENSORS in acting
+    has_oversight = PUBLIC_OVERSIGHT in acting
+    has_pdk = PDK_PLAN in acting
+
+    hld_share = (float(contributions_paid_rub.get(HOLDING, 0.0)) / total_cost_rub) if total_cost_rub > 0 else 0.0
+    reg_share = (float(contributions_paid_rub.get(REGION, 0.0)) / total_cost_rub) if total_cost_rub > 0 else 0.0
+
+    # 1. Бегство кадров с комбината (против HLD, частично REG и ADM).
+    wf = sab_cfg["workforce_flight"]
+    wf_reasons = []
+    if net_migration <= int(wf["migration_threshold"]):
+        wf_reasons.append(wf["reasons"]["critical_migration"].format(net_migration=net_migration))
+    elif has_plant_70 and build_months > 24 and net_migration <= int(wf["migration_threshold_plant_70"]):
+        wf_reasons.append(
+            wf["reasons"]["prolonged_plant_70"].format(build_months=build_months, net_migration=net_migration)
+        )
+    wf_triggered = bool(wf_reasons)
+
+    # 2. Федеральная ревизия и секвестр (против REG).
+    fa = sab_cfg["federal_audit_strike"]
+    fa_reasons = []
+    if commissioning_month is None:
+        fa_reasons.append(fa["reasons"]["nedostroy"])
+    min_reg_share = float(fa["min_region_share"])
+    if accepted and (pdk_breached or ovos_challenge_level == "critical") and reg_share < min_reg_share:
+        fa_reasons.append(fa["reasons"]["low_region_share"].format(reg_share=reg_share, min_share=min_reg_share))
+    fa_triggered = bool(fa_reasons)
+
+    # 3. Экологический стоп-кран (остановка комбината на 90 суток, против HLD).
+    rs = sab_cfg["regulator_shutdown"]
+    rs_reasons = []
+    eco_neglect = pdk_breached or (not has_sensors and not has_oversight and not has_pdk)
+    min_hld_share = float(rs["min_holding_share"])
+    if eco_neglect and not accepted:
+        rs_reasons.append(rs["reasons"]["no_agreement"])
+    elif eco_neglect and accepted and hld_share < min_hld_share:
+        rs_reasons.append(rs["reasons"]["low_holding_share"].format(hld_share=hld_share, min_share=min_hld_share))
+    rs_triggered = bool(rs_reasons)
+
+    # 4. Внеплановая проверка Росприроднадзора при 100% мощности без НДТ и плана ПДК.
+    insp_triggered = not has_pdk and not has_plant_70 and not has_ndt
+    insp_reason = str(insp_cfg["reason"]) if insp_triggered else ""
+
+    return {
+        "workforce_flight": {
+            "title": str(wf["title"]),
+            "criterion": str(wf["criterion"]),
+            "triggered": wf_triggered,
+            "reason": "; ".join(wf_reasons),
+            "fine_holding_mln": float(wf["fine_holding_mln"]) if wf_triggered else 0.0,
+            "esg_penalty_mln": float(wf["esg_penalty_mln"]) if wf_triggered else 0.0,
+            "fine_region_mln": float(wf["fine_region_mln"]) if wf_triggered else 0.0,
+            "fine_admin_mln": float(wf["fine_admin_mln"]) if wf_triggered else 0.0,
+        },
+        "federal_audit_strike": {
+            "title": str(fa["title"]),
+            "criterion": str(fa["criterion"]),
+            "triggered": fa_triggered,
+            "reason": "; ".join(fa_reasons),
+            "fine_region_mln": float(fa["fine_region_mln"]) if fa_triggered else 0.0,
+            "fine_holding_mln": float(fa["fine_holding_mln"]) if fa_triggered else 0.0,
+        },
+        "regulator_shutdown": {
+            "title": str(rs["title"]),
+            "criterion": str(rs["criterion"]),
+            "triggered": rs_triggered,
+            "reason": "; ".join(rs_reasons),
+            "fine_holding_mln": float(rs["fine_holding_mln"]) if rs_triggered else 0.0,
+            "esg_penalty_mln": float(rs["esg_penalty_mln"]) if rs_triggered else 0.0,
+            "fine_region_mln": float(rs["fine_region_mln"]) if rs_triggered else 0.0,
+        },
+        "no_pdk_inspection": {
+            "title": str(insp_cfg["title"]),
+            "criterion": str(insp_cfg["criterion"]),
+            "triggered": insp_triggered,
+            "reason": insp_reason,
+            "fine_holding_mln": float(insp_cfg["fine_holding_mln"]) if insp_triggered else 0.0,
+            "fine_region_mln": float(insp_cfg["fine_region_mln"]) if insp_triggered else 0.0,
+        },
+    }
+
+
 def compute_health(
     *,
     acting: set[str],
@@ -317,6 +484,7 @@ def compute_migration_and_capital(
     acting: set[str],
     support: dict[str, bool],
     commissioning_month: int | None,
+    protest_risk: dict[str, Any] | None = None,
     config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """3.2. Чистая миграция населения и изменение капитализации города N за 10 лет."""
@@ -370,6 +538,10 @@ def compute_migration_and_capital(
             "value": plant_70_migration,
         })
 
+    protest_migration = int(protest_risk["migration_penalty"]) if (protest_risk and protest_risk.get("occurred")) else 0
+    if protest_migration:
+        components.append({"label": "Протесты, забастовка и судебные иски", "value": protest_migration})
+
     net_migration = (
         base_migration
         + dirty_water_migration
@@ -377,6 +549,7 @@ def compute_migration_and_capital(
         + conflict_migration
         + peak_migration
         + plant_70_migration
+        + protest_migration
     )
 
     capital_pct_raw = (net_migration / 1000.0) * float(cfg["capital_pct_per_1000"])
@@ -406,31 +579,57 @@ def compute_esg(
     guilt: str | None,
     ovos_challenge_level: str,
     lost_health: int,
+    commissioning_month: int | None = 1,
+    pdk_breached: bool = False,
+    protest_occurred: bool = False,
+    holding_opposed: bool = False,
+    sabotages: dict[str, dict[str, Any]] | None = None,
     config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """3.4.1. ESG-капитализация Холдинга в млн ₽."""
     cfg = config["esg_mln"] if config is not None else esg_config()
+    commissioned = accepted and commissioning_month is not None
     has_ndt = TECHNOLOGY in acting
     has_sensors = SENSORS in acting
     has_oversight = PUBLIC_OVERSIGHT in acting
 
     items: list[dict[str, Any]] = []
-    if has_ndt:
+    if commissioned and has_ndt:
         items.append({"label": "Технология НДТ", "value_mln": float(cfg["ndt"])})
-    if has_sensors:
+    if accepted and has_sensors:
         items.append({"label": "Открытые датчики 24/7", "value_mln": float(cfg["open_sensors"])})
-    if has_oversight:
+    if commissioned and has_oversight:
         items.append({"label": "Общественный экоконтроль (приёмка ОВОС)", "value_mln": float(cfg["public_oversight"])})
-    if accepted and guilt != GUILT_ON_HOLDING:
+    if commissioned and guilt != GUILT_ON_HOLDING:
         items.append({"label": "Нет единоличного признания вины холдинга", "value_mln": float(cfg["guilt_not_holding"])})
     if not has_sensors and not has_oversight:
         items.append({"label": "Непрозрачность (нет датчиков и контроля)", "value_mln": float(cfg["no_transparency"])})
+    if PDK_PLAN not in acting and float(cfg.get("no_pdk_plan", 0.0)) != 0.0:
+        items.append({"label": "Отсутствие плана снижения ПДК", "value_mln": float(cfg["no_pdk_plan"])})
     if ovos_challenge_level == "critical":
         items.append({"label": "Критический риск оспаривания ОВОС", "value_mln": float(cfg["critical_ovos"])})
     threshold = int(cfg["high_health_loss_threshold"])
     if lost_health > threshold:
         items.append({"label": f"Высокие потери здоровья (> {threshold:,} чел.)".replace(",", " "),
                       "value_mln": float(cfg["high_health_loss"])})
+    if not commissioned and float(cfg.get("nedostroy", 0.0)) != 0.0:
+        items.append({"label": "Срыв ввода очистных (недострой / нет соглашения)", "value_mln": float(cfg["nedostroy"])})
+    if pdk_breached and float(cfg.get("pdk_breach", 0.0)) != 0.0:
+        items.append({"label": "Срыв контрольных точек ПДК", "value_mln": float(cfg["pdk_breach"])})
+    if accepted and holding_opposed and float(cfg.get("holding_opposition", 0.0)) != 0.0:
+        items.append({"label": "Уклонение от принятого протокола (голос «против»)", "value_mln": float(cfg["holding_opposition"])})
+    if protest_occurred:
+        ovos_cfg = config["ovos"] if config is not None else ovos_config()
+        esg_pen = float(ovos_cfg["protest_risk"]["esg_penalty_mln"])
+        if esg_pen != 0.0:
+            items.append({"label": "Забастовка и судебные иски (S-риск)", "value_mln": esg_pen})
+    if sabotages:
+        wf = sabotages.get("workforce_flight") or {}
+        if wf.get("triggered") and float(wf.get("esg_penalty_mln", 0.0)) != 0.0:
+            items.append({"label": "Бегство кадров (S-риск)", "value_mln": float(wf["esg_penalty_mln"])})
+        rs = sabotages.get("regulator_shutdown") or {}
+        if rs.get("triggered") and float(rs.get("esg_penalty_mln", 0.0)) != 0.0:
+            items.append({"label": "Экологический стоп-кран (E-риск)", "value_mln": float(rs["esg_penalty_mln"])})
 
     total_mln = sum(item["value_mln"] for item in items)
     return {
@@ -514,6 +713,9 @@ def compute_kpis(
     pdk_breach: dict[str, Any],
     repeat_accident: dict[str, Any],
     esg: dict[str, Any],
+    protest_risk: dict[str, Any] | None = None,
+    sabotages: dict[str, dict[str, Any]] | None = None,
+    opposes: dict[str, bool] | None = None,
     config: dict[str, Any] | None = None,
     lever_overrides: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
@@ -567,9 +769,34 @@ def compute_kpis(
         hld_rate_early = float(hld_cfg["profit_70_per_month"] if has_plant_70 else hld_cfg["profit_100_per_month"])
         hld_profit = early * hld_rate_early + late * float(hld_cfg["profit_nedostroy_after_48_per_month"])
 
+    commissioned = accepted and commissioning_month is not None
+    protest_occurred = bool(protest_risk and protest_risk.get("occurred"))
+    opp = opposes or {}
+    net_mig = int(migration.get("net_migration", 0))
+    sab = sabotages or {}
+    wf_sab = sab.get("workforce_flight") or {}
+    fa_sab = sab.get("federal_audit_strike") or {}
+    rs_sab = sab.get("regulator_shutdown") or {}
+    insp_sab = sab.get("no_pdk_inspection") or {}
+
+    hld_mig_thr = int(hld_cfg.get("migration_threshold", -1000))
+    hld_mig_loss = 0.0
+    if net_mig < hld_mig_thr:
+        excess = (hld_mig_thr - net_mig) / 1000.0
+        hld_mig_loss = min(
+            float(hld_cfg.get("migration_loss_cap", 500.0)),
+            excess * float(hld_cfg.get("migration_loss_per_1000", 0.0)),
+        )
+    severe_health = (not commissioned) or bool(repeat_accident.get("occurred")) or (not has_ndt)
+    hld_health_share = float(
+        hld_cfg.get("health_liability_severe", 0.0) if severe_health else hld_cfg.get("health_liability_base", 0.0)
+    )
+    if accepted and guilt == GUILT_ON_HOLDING:
+        hld_health_share *= float(hld_cfg.get("health_liability_guilt_multiplier", 1.0))
+
     hld_items = [
         ("Операционная прибыль за 10 лет", hld_profit),
-        ("Налоговые льготы", _lever_delta_mln(TAX_RELIEF, True, HOLDING, lever_overrides=lever_overrides) if has_tax_relief else 0.0),
+        ("Налоговые льготы", _lever_delta_mln(TAX_RELIEF, True, HOLDING, lever_overrides=lever_overrides) if (has_tax_relief and commissioned) else 0.0),
         ("ESG-капитализация", float(esg["esg_delta_mln"])),
         ("Взнос в смету", -_paid_mln(HOLDING)),
         ("Прямые затраты: НДТ", _lever_delta_mln(TECHNOLOGY, TECHNOLOGY_NDT, HOLDING, lever_overrides=lever_overrides) if has_ndt else 0.0),
@@ -578,6 +805,15 @@ def compute_kpis(
         ("Штрафы ОВОС", -float(ovos_challenge["fine_mln"])),
         ("Штраф за срыв ПДК", -float(pdk_breach["fine_mln"])),
         ("Штраф за повторную аварию", -float(repeat_accident["fine_mln"])),
+        ("Внеплановая проверка (нет плана ПДК)", -float(insp_sab.get("fine_holding_mln", 0.0)) if insp_sab.get("triggered") else 0.0),
+        ("Потери от оттока кадров", -hld_mig_loss),
+        ("Ответственность за ущерб здоровью", -health_damage_mln * hld_health_share),
+        ("Убытки от забастовки и судов", -float(protest_risk["fine_holding_mln"]) if protest_occurred else 0.0),
+        ("Бегство кадров с комбината", -float(wf_sab.get("fine_holding_mln", 0.0)) if wf_sab.get("triggered") else 0.0),
+        ("Экологический стоп-кран (остановка на 90 сут.)", -float(rs_sab.get("fine_holding_mln", 0.0)) if rs_sab.get("triggered") else 0.0),
+        ("Встречная проверка после ревизии региона", -float(fa_sab.get("fine_holding_mln", 0.0)) if fa_sab.get("triggered") else 0.0),
+        ("Уклонение от принятого протокола (голос «против»)", -float(hld_cfg.get("opposition_fine", 0.0)) if (accepted and opp.get(HOLDING)) else 0.0),
+        ("Дисконт актива и иски (недострой)", -float(hld_cfg.get("nedostroy_fine", 0.0)) if commissioning_month is None else 0.0),
         ("Признание вины за холдингом", -float(hld_cfg["guilt_fine"]) if (accepted and guilt == GUILT_ON_HOLDING) else 0.0),
     ]
 
@@ -585,11 +821,13 @@ def compute_kpis(
     adm_cfg = cfg[ADMIN]
     adm_items = [
         ("Стартовый резерв", _budget_mln(ADMIN)),
-        ("Экономия на ЧС после ввода очистных", float(adm_cfg["commissioning_savings"]) if commissioning_month is not None else 0.0),
+        ("Экономия на ЧС после ввода очистных", float(adm_cfg["commissioning_savings"]) if commissioned else 0.0),
         ("Изменение капитализации города", city_cap_mln),
         ("Взнос в смету", -_paid_mln(ADMIN)),
         ("Подвоз питьевой воды", _lever_delta_mln(WATER, True, ADMIN, lever_overrides=lever_overrides) if has_water else 0.0),
         ("Заморозка тарифов ЖКХ", _lever_delta_mln(TARIFFS, True, ADMIN, lever_overrides=lever_overrides) if has_tariffs else 0.0),
+        ("Издержки на урегулирование протестов", -float(protest_risk["fine_admin_mln"]) if protest_occurred else 0.0),
+        ("Кризисные расходы из-за бегства кадров", -float(wf_sab.get("fine_admin_mln", 0.0)) if wf_sab.get("triggered") else 0.0),
         ("Признание вины за городом", -float(adm_cfg["guilt_fine"]) if (accepted and guilt == GUILT_ON_CITY) else 0.0),
         ("Доля ущерба здоровью", -health_damage_mln * float(adm_cfg["health_damage_share"])),
     ]
@@ -604,22 +842,44 @@ def compute_kpis(
         late = horizon - early
         reg_rate_early = float(reg_cfg["tax_70_per_month"] if has_plant_70 else reg_cfg["tax_100_per_month"])
         reg_taxes = early * reg_rate_early + late * float(reg_cfg["tax_nedostroy_after_48_per_month"])
-    if has_ndt:
+    if has_ndt and commissioned:
         reg_taxes += float(reg_cfg["tax_ndt_bonus"])
+
+    reg_mig_thr = int(reg_cfg.get("migration_threshold", -1000))
+    reg_mig_loss = 0.0
+    if net_mig < reg_mig_thr:
+        excess = (reg_mig_thr - net_mig) / 1000.0
+        reg_mig_loss = min(
+            float(reg_cfg.get("migration_loss_cap", 350.0)),
+            excess * float(reg_cfg.get("migration_loss_per_1000", 0.0)),
+        )
+    reg_cap_loss = (
+        city_cap_mln * float(reg_cfg.get("capital_loss_share", 0.0))
+        if city_cap_mln < 0
+        else 0.0
+    )
 
     reg_items = [
         ("Стартовый резерв", _budget_mln(REGION)),
         ("Налоговые поступления за 10 лет", reg_taxes),
         ("Взнос в смету", -_paid_mln(REGION)),
-        ("Налоговые льготы холдингу", _lever_delta_mln(TAX_RELIEF, True, REGION, lever_overrides=lever_overrides) if has_tax_relief else 0.0),
+        ("Налоговые льготы холдингу", _lever_delta_mln(TAX_RELIEF, True, REGION, lever_overrides=lever_overrides) if (has_tax_relief and commissioned) else 0.0),
         ("Инспекционный контроль ПДК", _lever_delta_mln(PDK_PLAN, True, REGION, lever_overrides=lever_overrides) if has_pdk else 0.0),
+        ("Потери налоговой базы от оттока", -reg_mig_loss),
+        ("Доля падения капитализации города", reg_cap_loss),
+        ("Внеплановая проверка (нет плана ПДК)", -float(insp_sab.get("fine_region_mln", 0.0)) if insp_sab.get("triggered") else 0.0),
+        ("Издержки на урегулирование протестов", -float(protest_risk["fine_region_mln"]) if protest_occurred else 0.0),
+        ("Программы занятости (бегство кадров)", -float(wf_sab.get("fine_region_mln", 0.0)) if wf_sab.get("triggered") else 0.0),
+        ("Падение налогов при остановке завода", -float(rs_sab.get("fine_region_mln", 0.0)) if rs_sab.get("triggered") else 0.0),
+        ("Федеральная ревизия и секвестр", -float(fa_sab.get("fine_region_mln", 0.0)) if fa_sab.get("triggered") else 0.0),
+        ("Саботаж принятого протокола (голос «против»)", -float(reg_cfg["opposition_fine"]) if (accepted and opp.get(REGION)) else 0.0),
         ("Доля ущерба здоровью", -health_damage_mln * float(reg_cfg["health_damage_share"])),
     ]
 
     # RES — Жители
     res_cfg = cfg[RESIDENTS]
     res_items = [
-        ("Благополучие от чистой воды", float(res_cfg["clean_water_wellbeing"]) if commissioning_month is not None else 0.0),
+        ("Благополучие от чистой воды", float(res_cfg["clean_water_wellbeing"]) if commissioned else 0.0),
         ("Изменение капитализации города", city_cap_mln),
         ("Рост тарифов ЖКХ (нет заморозки)", -float(res_cfg["no_tariffs_penalty"]) if not has_tariffs else 0.0),
         ("Доля ущерба здоровью", -health_damage_mln * float(res_cfg["health_damage_share"])),
@@ -628,12 +888,13 @@ def compute_kpis(
     # NGO — Эко-НКО
     ngo_cfg = cfg[NGO]
     min_risk = int(ovos_cfg["repeat_accident_risk_pct"]["ndt_full_control"])
-    prevented_damage = max(0.0, float(ngo_cfg["baseline_health_damage"]) - health_damage_mln)
+    prevented_damage = max(0.0, float(ngo_cfg["baseline_health_damage"]) - health_damage_mln) if commissioned else 0.0
     ngo_items = [
         ("Предотвращённый ущерб здоровью", prevented_damage),
-        ("Внедрение технологии НДТ", float(ngo_cfg["ndt_bonus"]) if has_ndt else 0.0),
+        ("Внедрение технологии НДТ", float(ngo_cfg["ndt_bonus"]) if (has_ndt and commissioned) else 0.0),
         (f"Минимальный риск повторной аварии ({min_risk}%)",
-         float(ngo_cfg["min_risk_bonus"]) if repeat_accident["risk_pct"] == min_risk else 0.0),
+         float(ngo_cfg["min_risk_bonus"]) if (commissioned and repeat_accident["risk_pct"] == min_risk) else 0.0),
+        ("Провал миссии (недострой)", -float(ngo_cfg.get("nedostroy_penalty", 0.0)) if commissioning_month is None else 0.0),
         ("Отсутствие открытых датчиков 24/7", -float(ngo_cfg["no_sensors_penalty"]) if not has_sensors else 0.0),
         ("Отсутствие общественного контроля ОВОС", -float(ngo_cfg["no_oversight_penalty"]) if not has_oversight else 0.0),
     ]
@@ -659,10 +920,15 @@ def build_public_discussion_protocol(
     ovos_challenge: dict[str, Any],
     pdk_breach: dict[str, Any],
     repeat_accident: dict[str, Any],
+    protest_risk: dict[str, Any] | None = None,
+    sabotages: dict[str, dict[str, Any]] | None = None,
+    config: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Формирует структурированную таблицу «Протокол общественных обсуждений» (слой 3)."""
     tech_label = TECHNOLOGY_LABELS.get(technology, technology)
-    water_limit = water_max_months()
+    water_limit = int(config["water_max_months"]) if config is not None else water_max_months()
+    ovos_cfg = config["ovos"] if config is not None else ovos_config()
+    inactive_note = str(ovos_cfg["sabotage_inactive_note"])
 
     if PDK_PLAN not in included:
         pdk_status, pdk_note = "не включён", "промежуточные контрольные точки 6 и 12 мес. не зафиксированы"
@@ -744,6 +1010,35 @@ def build_public_discussion_protocol(
             "status": acc_status,
             "note": acc_note,
         },
+        *(
+            [{
+                "criterion": "Протесты, забастовки и суды",
+                "status": (
+                    ("произошли" if protest_risk["occurred"] else "не произошли")
+                    if protest_risk["rolled"]
+                    else f"риск {protest_risk['risk_pct']}%"
+                ),
+                "note": (
+                    f"риск {protest_risk['risk_pct']}% ({protest_risk['label']})"
+                    if protest_risk["rolled"]
+                    else f"уровень {protest_risk['label']} (до голосования не разыгрывается)"
+                ),
+            }]
+            if protest_risk is not None
+            else []
+        ),
+        *(
+            [
+                {
+                    "criterion": str(item["criterion"]),
+                    "status": "сработал" if item.get("triggered") else "нет",
+                    "note": item.get("reason") or inactive_note,
+                }
+                for item in sabotages.values()
+            ]
+            if sabotages is not None
+            else []
+        ),
     ]
 
 
@@ -762,6 +1057,7 @@ def evaluate_v6_metrics(
     total_cost_rub: float,
     contributions_paid_rub: dict[str, float],
     budgets_rub: dict[str, float] | None = None,
+    opposes: dict[str, bool] | None = None,
     seed: int | None = None,
     roll_events: bool = True,
     config: dict[str, Any] | None = None,
@@ -770,6 +1066,7 @@ def evaluate_v6_metrics(
     """Единый расчёт всех метрик v6."""
     horizon = int(config["horizon_months"]) if config is not None else horizon_months()
     effective_acting = set(acting)
+    opp = opposes or {}
 
     pdk_breach = evaluate_pdk_breach(
         accepted=accepted,
@@ -812,6 +1109,16 @@ def evaluate_v6_metrics(
         roll_events=roll_events,
         config=config,
     )
+    protest_risk = evaluate_protest_risk(
+        accepted=accepted,
+        acting=effective_acting,
+        support=support,
+        commissioning_month=commissioning_month,
+        pdk_breached=pdk_breach["breached"],
+        seed=resolved_seed,
+        roll_events=roll_events,
+        config=config,
+    )
     health = compute_health(
         acting=effective_acting,
         commissioning_month=commissioning_month,
@@ -824,6 +1131,18 @@ def evaluate_v6_metrics(
         acting=effective_acting,
         support=support,
         commissioning_month=commissioning_month,
+        protest_risk=protest_risk,
+        config=config,
+    )
+    sabotages = evaluate_sabotages(
+        accepted=accepted,
+        acting=effective_acting,
+        commissioning_month=commissioning_month,
+        contributions_paid_rub=contributions_paid_rub,
+        total_cost_rub=total_cost_rub,
+        ovos_challenge_level=ovos_challenge["level"],
+        pdk_breached=pdk_breach["breached"],
+        net_migration=migration["net_migration"],
         config=config,
     )
     esg = compute_esg(
@@ -832,6 +1151,11 @@ def evaluate_v6_metrics(
         guilt=guilt,
         ovos_challenge_level=ovos_challenge["level"],
         lost_health=health["lost_health"],
+        commissioning_month=commissioning_month,
+        pdk_breached=pdk_breach["breached"],
+        protest_occurred=protest_risk["occurred"],
+        holding_opposed=bool(opp.get(HOLDING, False)),
+        sabotages=sabotages,
         config=config,
     )
     political = compute_political_statuses(
@@ -859,6 +1183,9 @@ def evaluate_v6_metrics(
         pdk_breach=pdk_breach,
         repeat_accident=repeat_accident,
         esg=esg,
+        protest_risk=protest_risk,
+        sabotages=sabotages,
+        opposes=opp,
         config=config,
         lever_overrides=lever_overrides,
     )
@@ -873,6 +1200,9 @@ def evaluate_v6_metrics(
         ovos_challenge=ovos_challenge,
         pdk_breach=pdk_breach,
         repeat_accident=repeat_accident,
+        protest_risk=protest_risk,
+        sabotages=sabotages,
+        config=config,
     )
     return {
         "commissioning_month": commissioning_month,
@@ -883,6 +1213,8 @@ def evaluate_v6_metrics(
             "challenge": ovos_challenge,
             "pdk_breach": pdk_breach,
             "repeat_accident": repeat_accident,
+            "protest_risk": protest_risk,
+            "sabotages": sabotages,
         },
         "metrics": {
             "health": health,
