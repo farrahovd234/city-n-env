@@ -21,6 +21,24 @@
         }
       }
     },
+    "/api/v1/scenarios": {
+      "get": {
+        "summary": "List Scenarios",
+        "operationId": "list_scenarios_api_v1_scenarios_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScenariosResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/games": {
       "post": {
         "summary": "Create Game",
@@ -961,6 +979,31 @@
   },
   "components": {
     "schemas": {
+      "Account": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "title": "Email"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "email"
+        ],
+        "title": "Account"
+      },
       "AnalysisReference": {
         "properties": {
           "message_id": {
@@ -1078,6 +1121,17 @@
             "type": "string",
             "const": "automatic",
             "title": "Mode"
+          },
+          "scenario_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenario Id"
           }
         },
         "additionalProperties": false,
@@ -1190,6 +1244,28 @@
           "cost_rub"
         ],
         "title": "ConditionSchema"
+      },
+      "Credentials": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "title": "Email"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Password"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "email",
+          "password"
+        ],
+        "title": "Credentials"
       },
       "EventPage": {
         "properties": {
@@ -1367,6 +1443,25 @@
             },
             "type": "array",
             "title": "Items"
+          },
+          "ovos_status": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ovos Status"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
           }
         },
         "type": "object",
@@ -1543,77 +1638,6 @@
         ],
         "title": "GameSnapshot"
       },
-      "Indicator": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "title": "Id"
-          },
-          "label": {
-            "type": "string",
-            "title": "Label"
-          },
-          "unit": {
-            "type": "string",
-            "title": "Unit"
-          },
-          "initial_value": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "integer"
-              },
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Initial Value"
-          },
-          "year_one_value": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "integer"
-              },
-              {
-                "type": "number"
-              }
-            ],
-            "title": "Year One Value"
-          },
-          "final_value": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "integer"
-              },
-              {
-                "type": "number"
-              }
-            ],
-            "title": "Final Value"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "label",
-          "unit",
-          "initial_value",
-          "year_one_value",
-          "final_value"
-        ],
-        "title": "Indicator"
-      },
       "ManualSettings": {
         "properties": {
           "mode": {
@@ -1640,6 +1664,17 @@
             },
             "type": "object",
             "title": "Answers"
+          },
+          "scenario_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenario Id"
           }
         },
         "additionalProperties": false,
@@ -1778,13 +1813,6 @@
             "type": "integer",
             "title": "Period Months"
           },
-          "indicators": {
-            "items": {
-              "$ref": "#/components/schemas/Indicator"
-            },
-            "type": "array",
-            "title": "Indicators"
-          },
           "outcome_title": {
             "type": "string",
             "title": "Outcome Title"
@@ -1847,6 +1875,97 @@
               }
             ],
             "title": "Report Markdown"
+          },
+          "ovos_review": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ovos Review"
+          },
+          "metrics": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metrics"
+          },
+          "kpis": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kpis"
+          },
+          "role_fates": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role Fates"
+          },
+          "public_discussion_protocol": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Public Discussion Protocol"
+          },
+          "scenario_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenario Id"
+          },
+          "scenario_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenario Title"
           }
         },
         "type": "object",
@@ -1854,7 +1973,6 @@
           "protocol_version",
           "basis",
           "period_months",
-          "indicators",
           "outcome_title",
           "executed_rub",
           "commissioning_month",
@@ -2078,6 +2196,35 @@
         ],
         "title": "QuestionnaireReview"
       },
+      "Registration": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "title": "Email"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 15,
+            "title": "Password"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "email",
+          "password",
+          "name"
+        ],
+        "title": "Registration"
+      },
       "Role": {
         "properties": {
           "id": {
@@ -2179,6 +2326,37 @@
           "missing_message_ids"
         ],
         "title": "RoleAnalysis"
+      },
+      "RoleBriefing": {
+        "properties": {
+          "hook_ui": {
+            "type": "string",
+            "title": "Hook Ui"
+          },
+          "goal_title_ui": {
+            "type": "string",
+            "title": "Goal Title Ui"
+          },
+          "kpi_goal_ui": {
+            "type": "string",
+            "title": "Kpi Goal Ui"
+          },
+          "focus_metrics": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Focus Metrics"
+          }
+        },
+        "type": "object",
+        "required": [
+          "hook_ui",
+          "goal_title_ui",
+          "kpi_goal_ui",
+          "focus_metrics"
+        ],
+        "title": "RoleBriefing"
       },
       "RoleSettingsSchema": {
         "properties": {
@@ -2324,6 +2502,17 @@
               }
             ],
             "title": "Setup Mode"
+          },
+          "scenario_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenario Id"
           }
         },
         "type": "object",
@@ -2386,6 +2575,28 @@
             },
             "type": "object",
             "title": "Role Settings Schema"
+          },
+          "scenario_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenario Id"
+          },
+          "scenario_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenario Title"
           }
         },
         "type": "object",
@@ -2400,6 +2611,109 @@
           "role_settings_schema"
         ],
         "title": "Scenario"
+      },
+      "ScenarioCard": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "tagline": {
+            "type": "string",
+            "title": "Tagline"
+          },
+          "difficulty": {
+            "type": "string",
+            "title": "Difficulty"
+          },
+          "difficulty_label": {
+            "type": "string",
+            "title": "Difficulty Label"
+          },
+          "prologue_ui": {
+            "type": "string",
+            "title": "Prologue Ui"
+          },
+          "dilemma_ui": {
+            "type": "string",
+            "title": "Dilemma Ui"
+          },
+          "economy_preset_id": {
+            "type": "string",
+            "title": "Economy Preset Id"
+          },
+          "project_cost_millions": {
+            "type": "integer",
+            "title": "Project Cost Millions"
+          },
+          "budgets_millions": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Budgets Millions"
+          },
+          "total_reserves_millions": {
+            "type": "integer",
+            "title": "Total Reserves Millions"
+          },
+          "aggravating_conditions_ui": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Aggravating Conditions Ui"
+          },
+          "role_briefings": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RoleBriefing"
+            },
+            "type": "object",
+            "title": "Role Briefings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "tagline",
+          "difficulty",
+          "difficulty_label",
+          "prologue_ui",
+          "dilemma_ui",
+          "economy_preset_id",
+          "project_cost_millions",
+          "budgets_millions",
+          "total_reserves_millions",
+          "aggravating_conditions_ui",
+          "role_briefings"
+        ],
+        "title": "ScenarioCard"
+      },
+      "ScenariosResponse": {
+        "properties": {
+          "default_scenario": {
+            "type": "string",
+            "title": "Default Scenario"
+          },
+          "scenarios": {
+            "items": {
+              "$ref": "#/components/schemas/ScenarioCard"
+            },
+            "type": "array",
+            "title": "Scenarios"
+          }
+        },
+        "type": "object",
+        "required": [
+          "default_scenario",
+          "scenarios"
+        ],
+        "title": "ScenariosResponse"
       },
       "StateChanged": {
         "properties": {
@@ -2465,82 +2779,6 @@
           "votes"
         ],
         "title": "VoteSummary"
-      },
-      "Account": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Id"
-          },
-          "name": {
-            "type": "string",
-            "title": "Name"
-          },
-          "email": {
-            "type": "string",
-            "format": "email",
-            "title": "Email"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "name",
-          "email"
-        ],
-        "title": "Account"
-      },
-      "Credentials": {
-        "properties": {
-          "email": {
-            "type": "string",
-            "format": "email",
-            "title": "Email"
-          },
-          "password": {
-            "type": "string",
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Password"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "email",
-          "password"
-        ],
-        "title": "Credentials"
-      },
-      "Registration": {
-        "properties": {
-          "email": {
-            "type": "string",
-            "format": "email",
-            "title": "Email"
-          },
-          "password": {
-            "type": "string",
-            "maxLength": 128,
-            "minLength": 15,
-            "title": "Password"
-          },
-          "name": {
-            "type": "string",
-            "maxLength": 100,
-            "minLength": 1,
-            "title": "Name"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "email",
-          "password",
-          "name"
-        ],
-        "title": "Registration"
       }
     }
   }

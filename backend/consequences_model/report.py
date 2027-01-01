@@ -1,29 +1,16 @@
-"""Шаг 5: отчёт по шаблону (без LLM) и промпт для «Вестника города N, 2036»."""
+"""Шаг 5: отчёт по шаблону (без LLM) и газетная заметка «Вестника города N, 2036»."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from .catalog import (ACHIEVED, CONDITIONS, FAILED, FULL, GUILT, GUILT_LABELS, MOMENT_LABELS,
-                      PARTIAL, PARTLY, PLANT_MODE, RECONSTRUCTION_LABEL, RECONSTRUCTION_OWNER, ROLE_LABELS, SENSORS,
-                      SUBSYSTEM_LABELS, TARIFFS, TIMELINE, VOTE_LABELS, WATER, WATER_MAX_MONTHS)
+from economy.config import MILLION as MLN
+
+from .catalog import (CONDITIONS, FULL, GUILT, GUILT_LABELS, PARTIAL, PLANT_MODE,
+                      RECONSTRUCTION_LABEL, RECONSTRUCTION_OWNER, ROLE_LABELS, SENSORS,
+                      TARIFFS, TECHNOLOGY, TECHNOLOGY_LABELS, TIMELINE, VOTE_LABELS, WATER)
+from .config import ovos_config, water_max_months
 from .protocol import meets_funding_threshold
-
-MLN = 1_000_000
-
-# Показатели критерия 6: из какой подсистемы через 10 лет и как называть её уровень.
-HERALD_INDICATORS = (
-    ("Доверие к администрации", "politics", {ACHIEVED: "восстановлено", PARTLY: "восстановлено частично",
-                                             FAILED: "подорвано"}),
-    ("Негатив к холдингу", "media", {ACHIEVED: "снижен до 60% и ниже", PARTLY: "снижается, но выше 60%",
-                                     FAILED: "остаётся около 90%"}),
-    ("Рабочие места", "economy", {ACHIEVED: "сохранены", PARTLY: "под давлением", FAILED: "под угрозой"}),
-)
-INDICATORS = (
-    ("Экологический риск", "ecology", {ACHIEVED: "низкий", PARTLY: "средний", FAILED: "высокий"}),
-    ("Недовольство и риск протестов", "politics", {ACHIEVED: "низкие", PARTLY: "средние", FAILED: "высокие"}),
-    *HERALD_INDICATORS,
-)
 
 
 def millions(amount: float) -> str:
@@ -42,20 +29,11 @@ def terms(result: dict[str, Any]) -> str:
     return f"обещано {promised} мес., очистные введены на {month}-м месяце"
 
 
-def events(result: dict[str, Any]) -> str:
-    month, promised = result["commissioning_month"], result["promised_months"]
-    if month is None:
-        happened = ["очистные не введены за 10 лет"]
-    elif month > promised:
-        happened = [f"очистные введены на {month}-м месяце, на {month - promised} мес. позже обещанного"]
-    else:
-        happened = [f"очистные введены в обещанный срок, на {month}-м месяце"]
-    return "; ".join(happened)
-
-
 def condition_value(condition: str, value: Any) -> str:
     if condition == GUILT:
         return GUILT_LABELS[value]
+    if condition == TECHNOLOGY:
+        return TECHNOLOGY_LABELS.get(str(value), str(value))
     if isinstance(value, bool):
         return "включено" if value else "не включено"
     return str(value)
@@ -71,19 +49,8 @@ def temporary_measures(result: dict[str, Any]) -> str:
     conditions = result["execution"]["conditions"]
     water = conditions.get(WATER, "не включена")
     tariffs = conditions.get(TARIFFS, "не включена")
-    return f"гарантия питьевой воды — {water}, подвоз до ввода очистных, не дольше {WATER_MAX_MONTHS // 12} лет; " \
+    return f"гарантия питьевой воды — {water}, подвоз до ввода очистных, не дольше {water_max_months() // 12} лет; " \
            f"заморозка тарифов на время работ — {tariffs}"
-
-
-def protocol_conditions(result: dict[str, Any]) -> str:
-    if not result["protocol"]["accepted"]:
-        return "протокол не принят, его условия не вступили в силу"
-    conditions = result["protocol"]["conditions"]
-    included = [f"{CONDITIONS[condition]['label'][0].lower()}{CONDITIONS[condition]['label'][1:]} — {level}"
-                for condition, level in result["execution"]["conditions"].items()]
-    return (f"срок реконструкции {conditions[TIMELINE]} мес.; режим работы комбината {conditions[PLANT_MODE]}; "
-            f"вина за аварию {GUILT_LABELS[conditions[GUILT]]}; "
-            + ("включены: " + ", ".join(included) if included else "других условий не включено"))
 
 
 def cost_split(result: dict[str, Any]) -> str:
@@ -98,8 +65,10 @@ def cost_split(result: dict[str, Any]) -> str:
 
 def render_report(result: dict[str, Any]) -> str:
     outcome, protocol, execution = result["outcome"], result["protocol"], result["execution"]
-    lines = ["# Модель последствий: город N через 10 лет", "",
-             f"**Исход: «{outcome['name']}».** {outcome['description']}", "",
+    lines = ["# Модель последствий: город N через 10 лет", ""]
+    if result.get("scenario_title"):
+        lines += [f"**Сценарий:** «{result['scenario_title']}»", ""]
+    lines += [f"**Исход: «{outcome['name']}».** {outcome['description']}", "",
              f"Почему: {outcome['rule']}.", "",
              "## Кто что сделал", "",
              "| Роль | Голос | Взнос | Исполнение взноса |", "| --- | --- | --- | --- |"]
@@ -127,27 +96,80 @@ def render_report(result: dict[str, Any]) -> str:
                      f"{mln(row['spent_on_conditions_rub'])} | {mln(row['committed_rub'])} | "
                      f"{budget} | {percent} | {excess} |")
 
-    state = result["state"]
-    headers = [MOMENT_LABELS[moment] + (f" ({state[moment]['month']}-й мес.)" if moment == "commissioning"
-                                        and state[moment]["month"] else "") for moment in state]
-    lines += ["", "## Состояние города", "", "| Подсистема | " + " | ".join(headers) + " |",
-              "| --- |" + " --- |" * len(state)]
-    for subsystem, label in SUBSYSTEM_LABELS.items():
-        cells = [moment["subsystems"][subsystem] if moment["subsystems"] else "очистные не введены"
-                 for moment in state.values()]
-        lines.append(f"| {label} | " + " | ".join(cells) + " |")
-
-    year_10 = state["year_10"]["subsystems"]
-    lines += ["", "## Показатели критерия 6", "",
+    lines += ["", "## Итоги по срокам и финансированию", "",
               f"- **Распределение затрат:** {cost_split(result)}.",
-              f"- **Сроки:** {terms(result)}."]
-    lines += [f"- **{name}:** {words[year_10[subsystem]]}." for name, subsystem, words in INDICATORS]
-    lines.append(f"- **Доступность временных мер:** {temporary_measures(result)}.")
+              f"- **Сроки:** {terms(result)}.",
+              f"- **Доступность временных мер:** {temporary_measures(result)}."]
 
-    lines += ["", "## Судьбы участников", ""]
-    for role, checks in result["fates"].items():
-        marks = "; ".join(("✓ " if check["met"] else "✗ ") + check["goal"] for check in checks)
-        lines.append(f"- **{ROLE_LABELS[role]}:** {marks}.")
+    if result.get("metrics") and result.get("kpis"):
+        health = result["metrics"]["health"]
+        migration = result["metrics"]["migration"]
+        esg = result["metrics"]["esg"]
+        political = result["metrics"]["political"]
+        acc = (result.get("ovos_review") or {}).get("repeat_accident") or {}
+        lines += ["", "## Итоговые показатели за 10 лет", "",
+                  f"- **Потеряли здоровье:** {health['lost_health']:,} чел. "
+                  f"(тяжёлые/летальные исходы: {health['deaths']:,} чел., {health['death_rate_pct']:g}%; "
+                  f"ущерб: {mln(health['health_damage_rub'])}).".replace(",", " "),
+                  f"- **Чистая миграция:** {migration['net_migration']:+,} чел.; "
+                  f"капитализация города: {migration['city_capital_pct']:+.1f}% "
+                  f"({mln(migration['city_capital_delta_rub'])}).".replace(",", " "),
+                  f"- **ESG-капитализация холдинга:** {esg['esg_delta_mln']:+.0f} млн ₽.",
+                  f"- **Политический статус:** мэр — «{political['mayor_status']}», губернатор — «{political['governor_status']}»."]
+        if acc.get("risk_pct") is not None:
+            if acc.get("rolled"):
+                verdict = "произошла" if acc.get("occurred") else "не произошла"
+                lines.append(f"- **Повторная авария:** риск {acc['risk_pct']}% ({acc['label']}), "
+                             f"seed `{acc['seed']}` — **{verdict}**.")
+            else:
+                lines.append(f"- **Повторная авария:** риск {acc['risk_pct']}% ({acc['label']}).")
+        protest = (result.get("ovos_review") or {}).get("protest_risk") or {}
+        if protest.get("risk_pct") is not None:
+            if protest.get("rolled"):
+                verdict = "произошли" if protest.get("occurred") else "не произошли"
+                lines.append(f"- **Протесты и забастовки:** риск {protest['risk_pct']}% ({protest['label']}), "
+                             f"seed `{protest['seed']}` — **{verdict}**.")
+            else:
+                lines.append(f"- **Протесты и забастовки:** риск {protest['risk_pct']}% ({protest['label']}).")
+        sabs = (result.get("ovos_review") or {}).get("sabotages") or {}
+        for item in sabs.values():
+            if item.get("triggered"):
+                lines.append(f"- **{item['title']}:** сработало ({item['reason']}).")
+
+        has_scenario_delta = any(
+            result["kpis"][role].get("scenario_delta_mln") for role in ROLE_LABELS
+        )
+        if has_scenario_delta:
+            lines += ["", "## Личные KPI сторон (10 лет)", "",
+                      "| Роль | Итоговый KPI | Эффект сценария |",
+                      "| --- | --- | --- |"]
+            for role, label in ROLE_LABELS.items():
+                kpi = result["kpis"][role]
+                s_delta = float(kpi.get("scenario_delta_mln") or 0.0)
+                s_text = f"{s_delta:+.1f} млн ₽".replace(".", ",") if s_delta else "—"
+                lines.append(f"| {label} | {mln(kpi['total_rub'])} | {s_text} |")
+        else:
+            lines += ["", "## Личные KPI сторон (10 лет)", "",
+                      "| Роль | Итоговый KPI |",
+                      "| --- | --- |"]
+            for role, label in ROLE_LABELS.items():
+                kpi = result["kpis"][role]
+                lines.append(f"| {label} | {mln(kpi['total_rub'])} |")
+
+    if result.get("role_fates"):
+        lines += ["", "## Судьбы участников (10 лет)", ""]
+        for role, label in ROLE_LABELS.items():
+            fate = result["role_fates"].get(role)
+            if not fate:
+                continue
+            tags = f" _({' · '.join(fate['tags'])})_" if fate.get("tags") else ""
+            lines.append(f"- **{label} — {fate['title']}** [{fate['tone_label']}]: {fate['summary']}{tags}")
+
+    if result.get("public_discussion_protocol"):
+        lines += ["", "## Протокол общественных обсуждений (ОВОС)", "",
+                  "| Критерий | Статус | Комментарий |", "| --- | --- | --- |"]
+        for row in result["public_discussion_protocol"]:
+            lines.append(f"| {row['criterion']} | {row['status']} | {row['note']} |")
 
     lines += ["", "## Почему так", ""]
     lines += [f"{number}. {rule['text']} _({rule['source']})_"
@@ -226,8 +248,8 @@ def render_herald_text(result: dict[str, Any]) -> str:
     if water == PARTIAL:
         sentences.append("Обещание подвоза питьевой воды выполнили лишь частично.")
     elif month is not None and month > promised:
-        if water == FULL and month > WATER_MAX_MONTHS:
-            sentences.append(f"Подвоз питьевой воды закончился после {WATER_MAX_MONTHS}-го месяца, ещё до запуска очистных.")
+        if water == FULL and month > water_max_months():
+            sentences.append(f"Подвоз питьевой воды закончился после {water_max_months()}-го месяца, ещё до запуска очистных.")
         elif water == FULL:
             sentences.append("Пока шли работы, мэрия подвозила жителям питьевую воду.")
         else:
@@ -245,7 +267,59 @@ def render_herald_text(result: dict[str, Any]) -> str:
     elif outcome_id == "closed_data":
         sentences.append("У жителей по-прежнему нет полных открытых данных о состоянии реки.")
 
+    ovos = result.get("ovos_review") or {}
+    ovos_challenge = ovos.get("challenge") or {}
+    pdk_breach = ovos.get("pdk_breach") or {}
+    repeat_accident = ovos.get("repeat_accident") or {}
+    protest_risk = ovos.get("protest_risk") or {}
+    sabotages = ovos.get("sabotages") or {}
+    if ovos_challenge.get("triggers") and month is not None:
+        sentences.append(
+            f"Надзорные претензии и оспаривание ОВОС задержали ввод очистных ещё на {ovos_challenge['delay_months']} мес."
+        )
+    if pdk_breach.get("breached"):
+        annulled_ids = pdk_breach.get("annulled") or []
+        if annulled_ids:
+            annulled_names = ", ".join(CONDITIONS[cid]["label"].lower() for cid in annulled_ids)
+            sentences.append(
+                f"Контрольные точки снижения выбросов ПДК были сорваны, поэтому утратили силу: {annulled_names}."
+            )
+        else:
+            sentences.append(
+                "Контрольные точки снижения выбросов ПДК были сорваны, что обернулось дополнительным штрафом для предприятия."
+            )
+    if repeat_accident.get("occurred"):
+        sentences.append(
+            "Спустя несколько лет после запуска произошла повторная авария со вторичным сбросом: "
+            "она усилила ущерб здоровью горожан и обернулась внеплановым штрафом для предприятия."
+        )
+    ovos_cfg = ovos_config()
+    if protest_risk.get("occurred"):
+        sentences.append(str(ovos_cfg["protest_risk"]["herald"]))
+    sab_cfg = ovos_cfg["sabotages"]
+    for key, item in sabotages.items():
+        if not item.get("triggered"):
+            continue
+        meta = sab_cfg.get(key) or (ovos_cfg["no_pdk_inspection"] if key == "no_pdk_inspection" else {})
+        herald_line = meta.get("herald")
+        if herald_line:
+            sentences.append(str(herald_line))
+    if conditions.get(PLANT_MODE) == FULL and (month is None or month > 24):
+        sentences.append("Затяжной режим работы комбината на 70% мощности заметно ударил по деловой активности и доходам города.")
+
     epilogues = {
+        "second_accident": (
+            "Даже построенные сооружения не уберегли реку от нового удара: доверие горожан к комбинату и надзору "
+            "оказалось подорвано надолго, а экологическая повестка вновь стала главной темой города N."
+        ),
+        "pdk_failure": (
+            "Формальные обещания не выдержали проверки контрольными точками: после срыва ПДК город вернулся к "
+            "взаимным претензиям, надзорным проверкам и праву жителей на протест."
+        ),
+        "industrial_slump": (
+            "Воздух и река стали чище, но цена оказалась тяжёлой: длительное сжатие производства ударило по "
+            "зарплатам и подрядчикам, и часть семей уехала искать работу в другие регионы."
+        ),
         "closed_data": (
             "Хотя вода стала заметно чище и очистные справляются с нагрузкой, закрытость замеров порождает слухи: "
             "горожане с недоверием смотрят на официальные отчёты, а репутационный фон вокруг холдинга остаётся насторожённым."
@@ -263,51 +337,15 @@ def render_herald_text(result: dict[str, Any]) -> str:
             "неочищенные стоки продолжают поступать в реку, а вокруг комбината и мэрии не утихает затяжной конфликт."
         ),
         "compromise": (
-            "Итоговое решение далось путём взаимных уступок: не все условия сработали в полном объёме, "
-            "но город получил обновлённые очистные и сумел удержать баланс между состоянием реки, тарифами и стабильностью работы предприятия."
+            "Итоговое решение далось путём взаимных уступок: не все меры вышли на максимальный уровень, "
+            "но город получил обновлённые очистные без повторной аварии и срыва ключевых ограничений."
         ),
     }
     if outcome_id == "open_river":
-        sentences.append("Жители и экологи поддержали протокол на голосовании.")
-        year_10 = result["state"]["year_10"]["subsystems"]
-        sentences.extend(f"{name} {words[year_10[subsystem]]}." for name, subsystem, words in HERALD_INDICATORS)
+        sentences.append(
+            "Очистные модернизированы по технологии НДТ, жители и экологи поддержали протокол на голосовании, "
+            "а открытые датчики и общественная приёмка ОВОС закрепили доверие к проекту."
+        )
     elif outcome_id in epilogues:
         sentences.append(epilogues[outcome_id])
     return " ".join(sentences)
-
-
-def render_herald_prompt(result: dict[str, Any]) -> str:
-    outcome, state = result["outcome"], result["state"]
-    year_10 = state["year_10"]["subsystems"]
-    facts = [f"Исход: «{outcome['name']}». {outcome['description']}",
-             f"Условия протокола: {protocol_conditions(result)}.",
-             f"Сроки: {terms(result)}.",
-             f"Распределение затрат: {cost_split(result)}."]
-    for moment, label in MOMENT_LABELS.items():
-        month, levels = state[moment]["month"], state[moment]["subsystems"]
-        if levels is None:
-            facts.append(f"{label}: очистные не введены за 10 лет.")
-            continue
-        heading = f"{label} ({month}-й мес.)" if moment == "commissioning" else label
-        facts.append(f"{heading}: " + "; ".join(f"{name} — {levels[subsystem]}"
-                                               for subsystem, name in SUBSYSTEM_LABELS.items()) + ".")
-    facts += [f"События: {events(result)}.", f"Временные меры: {temporary_measures(result)}."]
-    facts += [f"{name}: {words[year_10[subsystem]]}." for name, subsystem, words in INDICATORS]
-    for role, checks in result["fates"].items():
-        facts.append(f"{ROLE_LABELS[role]}: " + "; ".join(
-            ("достигнуто — " if check["met"] else "не достигнуто — ") + check["goal"] for check in checks) + ".")
-    return "\n".join([
-        "Напиши короткую заметку для газеты «Вестник города N, 2036» о том, каким стал город N через 10 лет "
-        "после общественных слушаний по реконструкции очистных сооружений.",
-        "",
-        "Правила:",
-        "- Опирайся только на факты ниже. Не добавляй фактов, событий и чисел, которых нет в списке.",
-        "- Не утверждай ущерб здоровью людей или банкротство как установленный факт.",
-        "- 150–250 слов, живой газетный стиль, на русском языке.",
-        "- Весь ответ напиши одним абзацем, без заголовков, списков, таблиц и переносов строк.",
-        "- Пиши только об итогах игры: без методических пояснений, ссылок на источники, сравнений с эталоном "
-        "и оговорок об учебном прогнозе.",
-        "",
-        "Факты:",
-        *[f"- {fact}" for fact in facts],
-    ])

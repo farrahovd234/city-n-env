@@ -7,6 +7,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from consequences_model.catalog import MODEL_VERSION
+from consequences_model.metrics import derive_seed
 from fastapi import HTTPException
 from negotiation_game.engine import NegotiationEngine
 
@@ -19,8 +20,8 @@ from .game_contract import (
     scenario_contract,
     votes,
 )
-from .questionnaires import MILLION, QUESTIONNAIRES, vote_objections
-from .scenario import game_profiles, split_game_options
+from .questionnaires import MILLION, vote_objections
+from .scenario import game_profiles, resolve_scenario_id, split_game_options
 
 logger = logging.getLogger(__name__)
 SESSION_TTL = timedelta(days=7)
@@ -74,16 +75,13 @@ class GameSession:
         self.history_offset = 0
         self.save = None
 
+    def current_scenario_id(self):
+        saved = (self.state.get("settings") or {}).get("scenario_id")
+        current = (self.state.get("scenario") or {}).get("scenario_id")
+        return resolve_scenario_id(saved or current)
+
     def draft_scenario(self):
-        current = scenario_contract(self.options)
-        scenario = {
-            **self.state["scenario"],
-            "max_bargaining_turns": current["max_bargaining_turns"],
-            "max_dialogue_messages": current["max_dialogue_messages"],
-        }
-        if "questionnaires" in scenario:
-            scenario["questionnaires"] = QUESTIONNAIRES
-        return scenario
+        return scenario_contract(self.options, scenario_id=self.current_scenario_id())
 
     def public(self):
         state = self.state
@@ -108,7 +106,10 @@ class GameSession:
         if (
             state["status"] == "completed"
             and result
-            and result.get("model_version") != MODEL_VERSION
+            and (
+                result.get("model_version") != MODEL_VERSION
+                or result.get("role_fates") is None
+            )
             and self.record.get("result_input")
         ):
             try:
@@ -230,8 +231,10 @@ class GameSession:
         await self.begin_phase("preparing_protocol")
         self.state["protocol"] = make_protocol(state, levers)
         await self.begin_phase("forecasting")
+        scenario_id = state.get("scenario_id") or self.current_scenario_id()
         raw = {
             "status": "completed",
+            "scenario_id": scenario_id,
             "state": state,
             "total_cost": total_cost,
             "players": [
@@ -251,13 +254,12 @@ class GameSession:
             self.state["protocol"]["version"],
             basis="proposed_protocol",
             images=False,
+            roll_events=False,
+            scenario_id=scenario_id,
         )
 
     def forecast_context(self):
-        return "\n".join(
-            f"{item['label']}: {item['final_value']}"
-            for item in self.state["forecast"]["indicators"]
-        )
+        return ""
 
     def fail(self, code=None, text=None):
         if code is None:
@@ -283,8 +285,18 @@ class GameSession:
             if self.state["protocol_status"] == "accepted"
             else "no_agreement"
         )
+        seed = raw.get("seed")
+        if not isinstance(seed, int) or isinstance(seed, bool):
+            seed = derive_seed(game_id=self.state["game_id"])
+            raw["seed"] = seed
         return projection(
-            raw, self.state["protocol"]["version"], basis=basis, images=self.images
+            raw,
+            self.state["protocol"]["version"],
+            basis=basis,
+            images=self.images,
+            seed=seed,
+            roll_events=True,
+            scenario_id=raw.get("scenario_id"),
         )
 
     async def calculate_result(self):
@@ -295,7 +307,8 @@ class GameSession:
         self.emit("game.completed")
 
     async def play(self, factory, options, *, model_request_lock=None):
-        settings, engine_options = split_game_options(options)
+        scenario_id = self.current_scenario_id()
+        settings, engine_options = split_game_options(options, scenario_id=scenario_id)
         engine = NegotiationEngine()
         for key, value in engine_options.items():
             setattr(engine, key, value)
@@ -304,13 +317,19 @@ class GameSession:
         engine.players = game_profiles(
             {role["role_id"]: role["strategy"] for role in roles if role["strategy"]},
             factory,
+            scenario_id=scenario_id,
         )
         engine.settings = settings
-        engine.settings["levers"] = questionnaire_levers()
+        engine.settings["levers"] = questionnaire_levers(scenario_id=scenario_id)
+        budget_by_id = {profile["id"]: int(profile["budget"]) for profile in engine.players}
         roles = [
             {
                 **role,
-                "contribution_cap_rub": role["answers"].get("max_money", 0) * MILLION,
+                "contribution_cap_rub": (
+                    role["answers"]["max_money"] * MILLION
+                    if "max_money" in role["answers"]
+                    else budget_by_id.get(role["role_id"], 0)
+                ),
             }
             for role in roles
         ]
@@ -333,10 +352,12 @@ class GameSession:
                 "voting_summary",
             )
         }
+        self.record["result_input"]["scenario_id"] = scenario_id
         self.record["result_input"]["players"] = [
             {key: role[key] for key in ("id", "name", "budget")}
             for role in raw["players"]
         ]
+        self.record["result_input"]["seed"] = derive_seed(game_id=self.state["game_id"])
         self.state.update(
             protocol_status="accepted" if raw["consensus_reached"] else "rejected",
             vote_summary=votes(raw),

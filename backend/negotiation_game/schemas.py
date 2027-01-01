@@ -26,9 +26,12 @@ PUBLIC_CONDITIONS = {
     "water_supply": {"true": "подвоз питьевой воды", "false": "без подвоза питьевой воды"},
     "open_sensors": {"true": "открытые данные датчиков", "false": "закрытые данные датчиков"},
     "protest_moratorium": {"true": "мораторий на протесты и иски", "false": "сохраняем право на протесты и иски"},
-    "guilt": {"shared": "разделённая ответственность", "holding": "ответственность холдинга", "city": "ответственность города"},
+    "guilt": {"shared": "обоюдная вина города и холдинга", "holding": "ответственность холдинга", "city": "ответственность города"},
+    "technology": {"basic": "базовый ремонт", "ndt": "технология НДТ"},
+    "public_oversight": {"true": "общественный экоконтроль", "false": "без общественного экоконтроля"},
+    "pdk_plan": {"true": "план снижения выбросов ПДК", "false": "без плана снижения выбросов ПДК"},
 }
-CONDITION_ASSIGNMENT = rf"\b({'|'.join(PUBLIC_CONDITIONS)})\s*[:=]\s*(true|false|shared|holding|city)\b"
+CONDITION_ASSIGNMENT = rf"\b({'|'.join(PUBLIC_CONDITIONS)})\s*[:=]\s*(true|false|shared|holding|city|basic|ndt)\b"
 CUSTOM_INSTRUCTION_HEADING = "\n\nИндивидуальная инструкция от участника:\n"
 
 
@@ -43,7 +46,7 @@ def strip_custom_instruction(prompt: str) -> tuple[str, bool]:
 
 def public_speech(speech: str, speaker: str) -> str:
     """Translate explicit model fields without interpreting any game action."""
-    speech = re.sub(rf"\s*\((?:{CONDITION_ASSIGNMENT}|shared|holding|city)\)", "", speech)
+    speech = re.sub(rf"\s*\((?:{CONDITION_ASSIGNMENT}|shared|holding|city|basic|ndt)\)", "", speech, flags=re.IGNORECASE)
     speech = re.sub(CONDITION_ASSIGNMENT, lambda match: PUBLIC_CONDITIONS[match[1]].get(match[2], match[0]), speech)
     speech = re.sub(r"""(?:\bguilt\s*[:=]\s*)?["'«]?\bshared\b["'»]?""",
                     PUBLIC_CONDITIONS["guilt"]["shared"], speech, flags=re.IGNORECASE)
@@ -193,7 +196,7 @@ class ContributionInput(TurnSchema):
 class ConditionInput(TurnSchema):
     lever_id: TurnText
     value_json: TurnText = Field(
-        description='Значение условия строкой: true/false, 36, 70% или holding. Строка должна точно соответствовать допустимому значению условия.'
+        description='Значение условия строкой: true/false, 36, 70%, ndt, basic или holding. Строка должна точно соответствовать допустимому значению условия.'
     )
 
 

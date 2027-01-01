@@ -3,14 +3,20 @@
 import asyncio
 import copy
 import json
+import logging
 import random
 from contextlib import nullcontext
 from typing import Any, Literal
 
+from consequences_model.config import execution_config, merge_model_config
+from .defaults import DEFAULT_PROJECT_COST
+
+logger = logging.getLogger(__name__)
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, ValidationError
 
+from .ovos import render_procedural_ovos
 from .report import (
     format_money,
     render_dialogue,
@@ -22,7 +28,7 @@ from .report import (
     render_state,
     render_voter_checklist,
 )
-from .rules import is_owner, prepare_player_turn, project_funding
+from .rules import is_owner, prepare_player_turn, project_funding, sync_player_budgets
 from .schemas import (
     PlayerTurn,
     normalize_player_turn,
@@ -34,7 +40,6 @@ from .schemas import (
     strip_custom_instruction,
 )
 
-DEFAULT_PROJECT_COST = 270_000_000.0  # 270 млн руб. по умолчанию
 DEFAULT_VOTING_TEMPERATURE = 0.1
 BargainingOrder = Literal["round_robin", "dynamic"]
 BARGAINING_ORDERS: tuple[BargainingOrder, ...] = ("round_robin", "dynamic")
@@ -108,99 +113,6 @@ CLARIFICATION_BY_ROLE = {
     "city_residents": "Администрация, как вы предлагаете обеспечить жителей питьевой водой до запуска очистных?",
     "environmental_ngo": "Холдинг, какой режим работы вы готовы зафиксировать до запуска новых очистных?",
 }
-
-
-def _get_default_settings() -> dict:
-    """Базовая конфигурация условий сценария."""
-    return {
-        "total_cost": DEFAULT_PROJECT_COST,
-        "levers": [
-            {
-                "id": "guilt",
-                "title": "Признание вины за аварию",
-                "aliases": ["вина", "виновность", "ответственность_за_аварию", "guilt"],
-                "type": "str",
-                "allowed": ["shared", "holding", "city"],
-                "owner": "Региональная власть",
-                "cost": 0.0,
-                "default": "shared",
-                "description": "Юридическое признание вины: shared (обоюдная вина — компромисс), holding (вина завода), city (вина города)",
-            },
-            {
-                "id": "plant_mode",
-                "title": "Режим работы предприятия",
-                "aliases": ["режим", "мощность", "режим_завода", "plant_mode"],
-                "type": "str",
-                "allowed": ["100%", "70%"],
-                "owner": "Промышленный холдинг",
-                "cost": 0.0,
-                "default": "100%",
-                "description": "Режим мощности комбината: 100% (сохранение занятости и выручки), 70% (временное ограничение для снижения сбросов)",
-            },
-            {
-                "id": "timeline",
-                "title": "Срок реконструкции (мес.)",
-                "aliases": ["срок", "время", "месяцы", "timeline", "timeline_months"],
-                "type": "int",
-                "owner": "Промышленный холдинг",
-                "cost": 0.0,
-                "default": 36,
-                "min_value": 24,
-                "max_value": 48,
-                "description": "Срок ввода пусковых комплексов очистных сооружений (24, 36 или 48 месяцев)",
-            },
-            {
-                "id": "tariffs_freeze",
-                "title": "Заморозка тарифов ЖКХ",
-                "aliases": ["тарифы", "заморозка", "заморозка_тарифов", "tariffs", "tariffs_freeze"],
-                "type": "bool",
-                "owner": "Администрация города N",
-                "cost": 0.0,
-                "default": False,
-                "description": "Мораторий на повышение тарифов на водоснабжение и водоотведение для населения города",
-            },
-            {
-                "id": "tax_relief",
-                "title": "Налоговые льготы предприятию",
-                "aliases": ["льготы", "налоги", "налоговые_льготы", "tax", "tax_relief"],
-                "type": "bool",
-                "owner": "Региональная власть",
-                "cost": 0.0,
-                "default": False,
-                "description": "Региональные налоговые преференции и льгота по налогу на имущество для холдинга на период инвестпроекта",
-            },
-            {
-                "id": "open_sensors",
-                "title": "Открытые эко-датчики 24/7",
-                "aliases": ["датчики", "мониторинг", "экомониторинг", "сенсоры", "open_sensors", "sensors"],
-                "type": "bool",
-                "owner": "Экологическая организация (НКО)",
-                "cost": 0.0,
-                "default": False,
-                "description": "Установка автоматических станций онлайн-контроля сбросов в реку с открытой публикацией данных 24/7",
-            },
-            {
-                "id": "protest_moratorium",
-                "title": "Мораторий на протесты и судебные иски",
-                "aliases": ["протесты", "мораторий", "митинги", "иски", "protest_moratorium", "moratorium"],
-                "type": "bool",
-                "owner": "Инициативная группа жителей",
-                "cost": 0.0,
-                "default": False,
-                "description": "Отказ жителей и активистов от перекрытия дорог, несанкционированных акций и отзыв коллективных исков в суд",
-            },
-            {
-                "id": "water_supply",
-                "title": "Гарантия питьевой воды жителям",
-                "aliases": ["вода", "водоснабжение", "питьевая_вода", "water", "water_supply"],
-                "type": "bool",
-                "owner": "Администрация города N",
-                "cost": 20_000_000.0,
-                "default": False,
-                "description": "Внебюджетная доставка чистой питьевой воды жителям моногорода до ввода сооружений",
-            },
-        ],
-    }
 
 
 class NegotiationEngine:
@@ -406,6 +318,9 @@ class NegotiationEngine:
         request = build_messages(current["prompt"])
         wrapped = {**current, "llm": structured}
         had_content_filter = False
+        stats = getattr(self, "_turn_stats", None)
+        if stats is not None:
+            stats["total_turns"] += 1
         for attempt in range(2):
             try:
                 result = await self._invoke_model(wrapped, phase, turn, request)
@@ -418,11 +333,22 @@ class NegotiationEngine:
             if filter_reason is not None:
                 had_content_filter = True
                 self._debug_calls[-1]["content_filter"] = filter_reason
+                logger.warning(
+                    "Ход %s (%s, %s), попытка %s: content_filter=%s",
+                    turn, phase, current["name"], attempt + 1, filter_reason,
+                )
                 if attempt == 0 and has_custom:
                     request = build_messages(base_prompt)
+                    if stats is not None:
+                        stats["retried"] += 1
                     continue
+                if stats is not None:
+                    stats["preserved"] += 1
                 return await preserve_position(allow_llm_fallback=False)
             arguments = None
+            candidate = None
+            action = None
+            answer = None
             try:
                 arguments = self._player_turn_arguments(result)
                 self._debug_calls[-1].update(
@@ -443,15 +369,35 @@ class NegotiationEngine:
                     normalization=changes,
                 )
                 answer = PlayerTurn.model_validate(normalized)
+                candidate, action = prepare_player_turn(
+                    answer, current["name"], state, levers_config, total_cost, voting
+                )
+                auto_fixes = [
+                    item for item in action.get("applied", []) if item.get("kind") == "AUTO_FIX"
+                ]
+                if auto_fixes:
+                    if stats is not None:
+                        stats["autofixed"] += len(auto_fixes)
+                    logger.info(
+                        "Ход %s (%s, %s), попытка %s: автоправки=%s",
+                        turn, phase, current["name"], attempt + 1,
+                        json.dumps(auto_fixes, ensure_ascii=False),
+                    )
                 if not voting:
                     reason = self._repetition_reason(
                         answer.speech, other_speeches, own_speeches
                     )
                     if reason is not None:
-                        raise _RepetitionError(reason)
-                candidate, action = prepare_player_turn(
-                    answer, current["name"], state, levers_config, total_cost, voting
-                )
+                        if attempt == 0:
+                            if stats is not None:
+                                stats["repetition_retries"] += 1
+                            raise _RepetitionError(reason)
+                        if stats is not None:
+                            stats["repetition_accepted"] += 1
+                        logger.info(
+                            "Ход %s (%s, %s), попытка %s: повтор речи принят, чтобы сохранить валидные параметры (%s)",
+                            turn, phase, current["name"], attempt + 1, reason,
+                        )
             except (ValidationError, ValueError, OutputParserException) as exc:
                 self._debug_calls[-1]["validation_error"] = str(exc)
                 errors = (
@@ -462,15 +408,29 @@ class NegotiationEngine:
                     else [{"loc": [], "msg": str(exc)}]
                 )
                 self._debug_calls[-1]["validation_errors"] = errors
+                logger.warning(
+                    "Ход %s (%s, %s), попытка %s: ошибка (%s): %s",
+                    turn, phase, current["name"], attempt + 1,
+                    type(exc).__name__, str(exc),
+                )
                 if attempt == 0:
+                    if stats is not None:
+                        stats["retried"] += 1
+                    is_rep_only = isinstance(exc, _RepetitionError) and candidate is not None
                     repair = arguments
-                    if not voting and isinstance(arguments, dict):
+                    if not voting and isinstance(arguments, dict) and not is_rep_only:
                         repair = {
                             key: value
                             for key, value in arguments.items()
                             if key != "speech"
                         }
-                    if voting:
+                    if is_rep_only:
+                        repair_note = (
+                            "\nТвои параметры протокола (взнос, условия, требования, ответы) проверены и полностью валидны! "
+                            "Сохрани их в новом вызове без изменений и перепиши ТОЛЬКО поле speech другими словами: "
+                            "отреагируй на последнюю реплику собеседников, уточни компромисс или задай прямой вопрос.\n"
+                        )
+                    elif voting:
                         repair_note = (
                             "\nНа голосовании меняются только speech и vote (for, against или abstain); "
                             "own_contribution={action:unchanged, amount_millions:0}, addressed_to=everyone, "
@@ -481,36 +441,39 @@ class NegotiationEngine:
                             "\nДопустимые player_id: "
                             + json.dumps(list(state["player_ids"]), ensure_ascii=False)
                             + "\nДля обращения ко всем используй addressed_to=everyone. Не угадывай ID. "
-                            "Не меняй смысл своей позиции ради валидации. Денежные требования запиши "
-                            "в pledge_demands, требования условий — в condition_demands. "
-                            "value_json — значение строкой: true, false, 36, 70%, holding. "
+                            "Не меняй смысл своей позиции ради валидации и не обнуляй свой взнос или свои условия — "
+                            "исправь только указанные ошибки по полям. "
+                            "Денежные требования запиши в pledge_demands, требования условий — в condition_demands. "
+                            "value_json — значение строкой: true, false, 36, 70%, basic, ndt, holding. "
                             "Только точные значения из ограничений условия. "
                             "Собственные условия запиши в own_conditions, требования — точному владельцу из карты ниже. "
                             "counter_to для нового требования — пустая строка. "
-                            "При сомнении в корректности действия оставь списки пустыми и изложи публичную позицию. "
                             + ownership
                             + "Вне голосования vote=none.\n"
                         )
-                        if isinstance(exc, _RepetitionError):
-                            repair_note += (
-                                "Напиши принципиально новую speech другими словами: отреагируй на последнюю реплику "
-                                "собеседников, уточни компромисс или задай прямой вопрос конкретной стороне.\n"
-                            )
-                        elif "превышает допустимый потолок" in str(exc):
+                        if "превышает допустимый потолок" in str(exc):
                             repair_note += (
                                 "В этом же ходе укажи own_contribution.action=set и amount_millions не выше "
-                                "доступного потолка с учётом стоимости включаемых условий.\n"
+                                "доступного потолка из ошибки выше (или отключи часть своих платных условий).\n"
                             )
-                        elif "accept требует явно указать" in str(exc):
+                        elif "недостаточно бюджета" in str(exc):
                             repair_note += (
-                                "При response.decision=accept обязательно продублируй согласованный взнос в "
-                                "own_contribution или условие в own_conditions.\n"
+                                "У роли недостаточно бюджета для этого условия: отключи часть платных условий или не включай новое.\n"
                             )
+                        elif "accept по требованию" in str(exc) or "два разных взноса" in str(exc):
+                            repair_note += (
+                                "Устрани противоречие между responses (accept) и указанным значением в own_contribution / own_conditions.\n"
+                            )
+                    header = (
+                        "Параметры приняты, но speech повторяет прошлую реплику. Перепиши speech и верни один вызов PlayerTurn.\n"
+                        if is_rep_only
+                        else "Ответ не применён. Исправь весь PlayerTurn и верни один вызов функции.\n"
+                    )
                     request.append(
                         HumanMessage(
                             content=(
-                                "Ответ не применён. Исправь весь PlayerTurn и верни один вызов функции.\n"
-                                "Исходные аргументы JSON: "
+                                header
+                                + "Исходные аргументы JSON: "
                                 + json.dumps(repair, ensure_ascii=False)
                                 + "\nОшибки по полям: "
                                 + json.dumps(errors, ensure_ascii=False)
@@ -526,6 +489,12 @@ class NegotiationEngine:
                     )
                     continue
                 if not voting or had_content_filter:
+                    if stats is not None:
+                        stats["preserved"] += 1
+                    logger.warning(
+                        "Ход %s (%s, %s): переход в position_preserved (allow_llm_fallback=%s)",
+                        turn, phase, current["name"], not had_content_filter,
+                    )
                     return await preserve_position(
                         allow_llm_fallback=not had_content_filter
                     )
@@ -538,6 +507,8 @@ class NegotiationEngine:
                     "comment": "Корректный голос не получен.",
                     "target": None,
                 }
+            if attempt == 0 and stats is not None:
+                stats["first_try"] += 1
             state.clear()
             state.update(candidate)
             return answer, action
@@ -581,16 +552,26 @@ class NegotiationEngine:
             if incoming
             else ""
         )
+        stats = getattr(self, "_turn_stats", None)
+        if stats is not None:
+            stats["fallbacks"] += 1
+        state_summary = render_state(
+            state,
+            getattr(self, "_live_levers", []),
+            float(getattr(self, "_live_cost", DEFAULT_PROJECT_COST)),
+        )
         prompt = [
             SystemMessage(
                 content=(
                     f"Ты представляешь сторону «{speaker}» на переговорах города N.\n"
                     f"Ответь живой короткой репликой по-русски (2–3 предложения) от первого лица по сути последних слов участников. "
-                    "Не повторяй свои прежние формулировки, не выводи технические ID и не придумывай уже принятые решения."
+                    "Твой этот ход НЕ меняет протокол: НЕ называй новые суммы своего взноса, НЕ обещай включить или изменить условия, "
+                    "которых сейчас нет в протоколе ниже. Опирайся только на фактические цифры и статусы из протокола, "
+                    "не повторяй свои прежние формулировки и не выводи технические ID."
                 )
             ),
             HumanMessage(
-                content=f"Твоя стратегия:\n{current['prompt']}\n\nПоследние реплики:\n{recent}{demands_hint}"
+                content=f"Твоя стратегия:\n{current['prompt']}\n\nТекущее состояние протокола (фактическое):\n{state_summary}\n\nПоследние реплики:\n{recent}{demands_hint}"
             ),
         ]
         try:
@@ -776,6 +757,7 @@ class NegotiationEngine:
     def _debug_data(self, history: list, state: dict | None) -> dict:
         return {
             "calls": self._debug_calls,
+            "stats": dict(getattr(self, "_turn_stats", {})),
             "initial_state": self._debug_initial_state,
             "updates": [
                 {
@@ -950,8 +932,9 @@ class NegotiationEngine:
                 f"{pacing_note}{budget_note}{focus} "
                 "Веди живой торг с позиции своей роли: отстаивай свои красные линии, добивайся уступок от нужных сторон и реагируй на последние реплики, не пересказывая вступление. "
                 "Обращайся к конкретным сторонам по имени в речи и через addressed_to, а требования по условиям адресуй строго их владельцу. "
-                "Обсуждай параметры текущего проекта: взносы, тарифы, датчики, сроки, мощность, льготы, мораторий и питьевую воду; "
-                "не выдумывай внешние структуры и источники средств."
+                "Обсуждай параметры текущего проекта протокола и его бюджеты; "
+                "увеличение срока реконструкции и налоговые льготы повышают доступный бюджет холдинга для взноса в смету. "
+                "Новые механизмы сверх этого списка не предлагай."
             )
             banner = f"=== ЭТАП 2 ИЗ 3: ПЕРЕГОВОРЫ (ход {turn_in_phase} из {phase_total}, до поправок осталось {remaining_after}) ==="
         elif phase_key == "amendments":
@@ -980,20 +963,47 @@ class NegotiationEngine:
                 if majority_threshold is not None
                 else (voters // 2) + 1
             )
-            coverage_pct = round(collected / total_cost * 100) if total_cost else 100
-            deficit_info = (
-                "Статус бюджета проекта: ПОЛНОСТЬЮ ЗАКРЫТ (100%)."
-                if deficit <= 0
-                else f"Статус бюджета проекта: собрано {format_money(collected)} из {format_money(total_cost)} ({coverage_pct}%), ДЕФИЦИТ {format_money(deficit)}."
+            coverage_ratio = (collected / total_cost) if total_cost > 0 else 1.0
+            coverage_pct = round(coverage_ratio * 100)
+            consequences_overrides = state.get("consequences_overrides")
+            exec_cfg = (
+                merge_model_config(consequences_overrides)["execution"]
+                if consequences_overrides
+                else execution_config()
             )
+            min_build_ratio = float(exec_cfg["min_coverage_to_build"])
+            min_build_pct = round(min_build_ratio * 100)
+            if deficit <= 0:
+                deficit_info = "Статус бюджета проекта: ПОЛНОСТЬЮ ЗАКРЫТ (100%)."
+                budget_outcome_note = (
+                    f"протокол принимается большинством голосов (не менее {threshold} из {voters})."
+                )
+            elif coverage_ratio < min_build_ratio:
+                deficit_info = (
+                    f"Статус бюджета проекта: КРИТИЧЕСКИЙ НЕДОБОР — собрано {format_money(collected)} "
+                    f"из {format_money(total_cost)} ({coverage_pct}%), ДЕФИЦИТ {format_money(deficit)} "
+                    f"(ниже порога {min_build_pct}%!)."
+                )
+                budget_outcome_note = (
+                    f"протокол принимается большинством голосов (не менее {threshold} из {voters}), "
+                    f"но при сборе ниже {min_build_pct}% стройка НЕ начнётся даже при принятии — будет гарантированный недострой."
+                )
+            else:
+                deficit_info = (
+                    f"Статус бюджета проекта: собрано {format_money(collected)} из {format_money(total_cost)} "
+                    f"({coverage_pct}%), ДЕФИЦИТ {format_money(deficit)}."
+                )
+                budget_outcome_note = (
+                    f"протокол принимается большинством голосов (не менее {threshold} из {voters}), "
+                    "даже при умеренном остаточном дефиците сметы (он сдвигает сроки, но позволяет начать стройку)."
+                )
             stage_task = (
                 "ИДЕТ ЭТАП 3: ФИНАЛЬНОЕ ПОИМЕННОЕ ГОЛОСОВАНИЕ ПО ПРОЕКТУ ПРОТОКОЛА. "
                 f"{deficit_info} "
                 "Оцени зафиксированный проект протокола по своему чек-листу и красным линиям анкеты. "
                 "Допустимо голосовать ЗА (for), ПРОТИВ (against) или ВОЗДЕРЖАЛСЯ (abstain). "
                 "Если личные обязательные красные линии твоей роли соблюдены, рабочий компромисс лучше срыва всего проекта; "
-                f"протокол принимается большинством голосов (не менее {threshold} из {voters}), "
-                "даже при остаточном дефиците сметы (умеренный дефицит сдвигает сроки, но позволяет начать стройку)."
+                f"{budget_outcome_note}"
             )
             banner = f"=== ГОЛОСОВАНИЕ (Голос {turn_in_phase} из {phase_total}) ==="
 
@@ -1024,6 +1034,7 @@ class NegotiationEngine:
                     speaker, current["profile"], state, levers_config, total_cost
                 )
             )
+            user_sections.append(render_procedural_ovos(state, total_cost))
             if forecast_context:
                 user_sections.append("Прогноз по протоколу:\n" + forecast_context)
         else:
@@ -1031,10 +1042,19 @@ class NegotiationEngine:
                 f"ЭКОНОМИЧЕСКИЙ ПРОФИЛЬ:\n{render_profile(current['profile'], state, speaker)}"
             )
             user_sections.append(
-                render_player_levers(speaker, levers_config, state.get("levers", {}))
+                render_player_levers(
+                    speaker,
+                    levers_config,
+                    state.get("levers", {}),
+                    lever_overrides=state.get("lever_effect_overrides"),
+                )
             )
             other_levers_block = render_other_levers(
-                speaker, levers_config, state.get("levers", {}), state["player_ids"]
+                speaker,
+                levers_config,
+                state.get("levers", {}),
+                state["player_ids"],
+                lever_overrides=state.get("lever_effect_overrides"),
             )
             if other_levers_block:
                 user_sections.append(other_levers_block)
@@ -1042,13 +1062,16 @@ class NegotiationEngine:
                 user_sections.append(
                     render_draft_treaty(state, levers_config, total_cost)
                 )
+                user_sections.append(render_procedural_ovos(state, total_cost))
             else:
                 user_sections.append(render_state(state, levers_config, total_cost))
             incoming = []
             demand_labels = {
-                "shared": "обоюдная вина",
+                "shared": "обоюдная вина города и холдинга",
                 "holding": "вина холдинга",
                 "city": "вина города",
+                "basic": "базовый ремонт",
+                "ndt": "технология НДТ",
             }
             for demand in state.get("demands", []):
                 if (
@@ -1170,6 +1193,13 @@ class NegotiationEngine:
             "levers": {lev["id"]: lev.get("default") for lev in levers_config},
             "demands": [],
         }
+        if settings_data.get("scenario_id"):
+            state["scenario_id"] = str(settings_data["scenario_id"])
+        if settings_data.get("lever_effect_overrides"):
+            state["lever_effect_overrides"] = copy.deepcopy(settings_data["lever_effect_overrides"])
+        if settings_data.get("consequences_overrides"):
+            state["consequences_overrides"] = copy.deepcopy(settings_data["consequences_overrides"])
+        sync_player_budgets(state, total_cost)
         for role in getattr(self, "initial_roles", []):
             name = names_by_id[role["role_id"]]
             if "contribution_cap_rub" in role:
@@ -1666,6 +1696,16 @@ class NegotiationEngine:
     async def run_game(self) -> dict:
         self._debug_calls = []
         self._debug_initial_state = None
+        self._turn_stats = {
+            "total_turns": 0,
+            "first_try": 0,
+            "retried": 0,
+            "autofixed": 0,
+            "repetition_retries": 0,
+            "repetition_accepted": 0,
+            "preserved": 0,
+            "fallbacks": 0,
+        }
         history = []
         state = None
         try:
@@ -1751,6 +1791,12 @@ class NegotiationEngine:
             result["error"] = None
             result["debug"] = self._debug_data(history, state)
             self.status = "Игра завершена"
+            logger.info(
+                "Игра завершена: статистика ходов=%s, собрано=%s/%s",
+                json.dumps(self._turn_stats, ensure_ascii=False),
+                format_money(result.get("total_money", 0)),
+                format_money(total_cost),
+            )
             return result
         except Exception as exc:
             detail = str(exc)

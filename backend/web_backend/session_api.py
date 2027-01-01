@@ -17,6 +17,7 @@ from .game_contract import (
     EventPage,
     GameSnapshot,
     SetupSettings,
+    scenario_contract,
     validate_setup_settings,
 )
 from .sessions import COOKIE, SESSION_TTL, GameSession, error, logger, now
@@ -275,10 +276,14 @@ def register_session_routes(app, games):
             raise error(
                 409, "SETTINGS_LOCKED", "Настройки зафиксированы после запуска."
             )
-        values, errors = validate_setup_settings(settings)
+        values, errors = validate_setup_settings(
+            settings,
+            fallback_scenario_id=session.current_scenario_id(),
+        )
         if errors:
             raise error(422, "INVALID_SETTINGS", "Проверьте настройки ролей.", errors)
         session.state["settings"] = values
+        session.state["scenario"] = scenario_contract(games.options, scenario_id=values["scenario_id"])
         session.record["settings_saved"] = True
         session.emit("settings.saved")
         session.record["settings_revision"] = session.state["last_event_id"]

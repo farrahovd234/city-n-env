@@ -1,0 +1,180 @@
+{
+  "version": 3,
+  "default_preset": "boiling_point",
+  "lever_effects": {
+    "water_supply": {
+      "when_true": {
+        "city_administration": -50
+      }
+    },
+    "tariffs_freeze": {
+      "when_true": {
+        "city_administration": -40
+      }
+    },
+    "open_sensors": {
+      "when_true": {
+        "environmental_ngo": -30
+      }
+    },
+    "tax_relief": {
+      "when_true": {
+        "industrial_holding": 80,
+        "regional_government": -40
+      }
+    },
+    "plant_mode": {
+      "by_value": {
+        "70%": {
+          "industrial_holding": -60
+        },
+        "100%": {}
+      }
+    },
+    "timeline": {
+      "interpolation": {
+        "role_id": "industrial_holding",
+        "baseline": 36,
+        "min_months": 24,
+        "min_delta": -50,
+        "max_months": 48,
+        "max_delta": 40
+      }
+    },
+    "guilt": {},
+    "protest_moratorium": {},
+    "technology": {
+      "by_value": {
+        "basic": {},
+        "ndt": {
+          "industrial_holding": -60
+        }
+      }
+    },
+    "public_oversight": {
+      "when_true": {
+        "industrial_holding": -20
+      }
+    },
+    "pdk_plan": {
+      "when_true": {
+        "industrial_holding": -30,
+        "regional_government": -10
+      }
+    }
+  },
+  "presets": {
+    "boiling_point": {
+      "title": "Точка кипения",
+      "description": "Базовый сценарий: резервы перекрывают смету с запасом для торга и коалиций.",
+      "project_cost_millions": 1000,
+      "budgets_millions": {
+        "city_administration": 150,
+        "industrial_holding": 650,
+        "regional_government": 430,
+        "city_residents": 0,
+        "environmental_ngo": 50
+      },
+      "targets_millions": {
+        "city_administration": {
+          "comfort_range": "40–60",
+          "holding_demand": "450–550",
+          "region_demand": "280–350"
+        },
+        "industrial_holding": {
+          "comfort_range": "450–550",
+          "tax_relief_threshold": 500
+        },
+        "regional_government": {
+          "comfort_range": "280–350",
+          "holding_min": "450–500",
+          "holding_tax_relief_min": 500
+        }
+      }
+    },
+    "scorched_summer": {
+      "title": "Выжженное лето",
+      "description": "Ресурсный кризис: суммарных резервов хватает впритык, а засуха удорожает подвоз воды.",
+      "project_cost_millions": 1000,
+      "budgets_millions": {
+        "city_administration": 120,
+        "industrial_holding": 540,
+        "regional_government": 370,
+        "city_residents": 0,
+        "environmental_ngo": 40
+      },
+      "targets_millions": {
+        "city_administration": {
+          "comfort_range": "10–50",
+          "holding_demand": "450–520",
+          "region_demand": "300–350"
+        },
+        "industrial_holding": {
+          "comfort_range": "450–540",
+          "tax_relief_threshold": 480
+        },
+        "regional_government": {
+          "comfort_range": "300–330",
+          "holding_min": "450–520",
+          "holding_tax_relief_min": 480
+        }
+      }
+    },
+    "labor_shortage": {
+      "title": "Кадровый голод",
+      "description": "Демографический риск: повышенная смета и увеличенные резервы на фоне оттока молодёжи.",
+      "project_cost_millions": 1100,
+      "budgets_millions": {
+        "city_administration": 160,
+        "industrial_holding": 680,
+        "regional_government": 480,
+        "city_residents": 0,
+        "environmental_ngo": 60
+      },
+      "targets_millions": {
+        "city_administration": {
+          "comfort_range": "40–70",
+          "holding_demand": "500–600",
+          "region_demand": "350–430"
+        },
+        "industrial_holding": {
+          "comfort_range": "480–580",
+          "tax_relief_threshold": 520
+        },
+        "regional_government": {
+          "comfort_range": "340–430",
+          "holding_min": "500–580",
+          "holding_tax_relief_min": 520
+        }
+      }
+    },
+    "federal_audit": {
+      "title": "Ревизор из столицы",
+      "description": "Институциональный перекос: у государства минимум средств, основную нагрузку несёт холдинг.",
+      "project_cost_millions": 1150,
+      "budgets_millions": {
+        "city_administration": 130,
+        "industrial_holding": 900,
+        "regional_government": 260,
+        "city_residents": 0,
+        "environmental_ngo": 70
+      },
+      "targets_millions": {
+        "city_administration": {
+          "comfort_range": "20–40",
+          "holding_demand": "750–870",
+          "region_demand": "180–230"
+        },
+        "industrial_holding": {
+          "comfort_range": "700–850",
+          "tax_relief_threshold": 750
+        },
+        "regional_government": {
+          "comfort_range": "160–210",
+          "holding_min": "750–870",
+          "holding_tax_relief_min": 750
+        }
+      }
+    }
+  }
+}

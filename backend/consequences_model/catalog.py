@@ -1,7 +1,21 @@
-"""Данные модели: роли, условия протокола, уровни, пороги и каталог исходов."""
+"""Справочник сущностей, меток и текстов модели последствий.
+
+Все числовые веса, пороги, коэффициенты и сроки вынесены в `config.json` (загрузчик — `config.py`).
+Владельцы рычагов берутся из единого источника `economy.config.LEVER_OWNERS`.
+"""
 
 from __future__ import annotations
 
+from economy.config import LEVER_OWNERS
+
+from .config import active_model_version, horizon_months, timeline_months
+
+# Совместимость с внешними импортами из web_backend.
+MODEL_VERSION = active_model_version()
+HORIZON_MONTHS = horizon_months()
+TIMELINE_MONTHS = timeline_months()
+
+# Идентификаторы ролей и полные подписи для отчётов.
 ADMIN = "city_administration"
 HOLDING = "industrial_holding"
 REGION = "regional_government"
@@ -16,7 +30,7 @@ ROLE_LABELS = {
     NGO: "Экологическая организация (НКО)",
 }
 
-# Условия протокола игры Влада: у каждого роль-владелец, только она включает условие или выбирает значение.
+# Идентификаторы рычагов протокола (11 активных в v6).
 TIMELINE = "timeline"
 PLANT_MODE = "plant_mode"
 GUILT = "guilt"
@@ -25,61 +39,91 @@ TAX_RELIEF = "tax_relief"
 SENSORS = "open_sensors"
 MORATORIUM = "protest_moratorium"
 WATER = "water_supply"
+TECHNOLOGY = "technology"
+PUBLIC_OVERSIGHT = "public_oversight"
+PDK_PLAN = "pdk_plan"
 
+# Активные условия текущего игрового пайплайна (v6, 11 рычагов).
+# Владельцы всегда берутся из economy.config.LEVER_OWNERS без дублирования.
 CONDITIONS = {
-    TIMELINE: {"label": "Срок реконструкции", "owner": HOLDING},
-    PLANT_MODE: {"label": "Режим работы комбината", "owner": HOLDING},
-    GUILT: {"label": "Признание вины за аварию", "owner": REGION},
-    TARIFFS: {"label": "Заморозка тарифов ЖКХ", "owner": ADMIN},
-    TAX_RELIEF: {"label": "Налоговые льготы холдингу", "owner": REGION},
-    SENSORS: {"label": "Открытые эко-датчики 24/7", "owner": NGO},
-    MORATORIUM: {"label": "Мораторий на протесты и иски", "owner": RESIDENTS},
-    WATER: {"label": "Гарантия питьевой воды", "owner": ADMIN},
+    TIMELINE: {"label": "Срок реконструкции", "owner": LEVER_OWNERS[TIMELINE]},
+    PLANT_MODE: {"label": "Режим работы комбината", "owner": LEVER_OWNERS[PLANT_MODE]},
+    GUILT: {"label": "Признание вины за аварию", "owner": LEVER_OWNERS[GUILT]},
+    TARIFFS: {"label": "Заморозка тарифов ЖКХ", "owner": LEVER_OWNERS[TARIFFS]},
+    TAX_RELIEF: {"label": "Налоговые льготы холдингу", "owner": LEVER_OWNERS[TAX_RELIEF]},
+    SENSORS: {"label": "Открытые эко-датчики 24/7", "owner": LEVER_OWNERS[SENSORS]},
+    MORATORIUM: {"label": "Мораторий на протесты и иски", "owner": LEVER_OWNERS[MORATORIUM]},
+    WATER: {"label": "Гарантия питьевой воды", "owner": LEVER_OWNERS[WATER]},
+    TECHNOLOGY: {"label": "Технология очистки", "owner": LEVER_OWNERS[TECHNOLOGY]},
+    PUBLIC_OVERSIGHT: {"label": "Общественный экоконтроль (приёмка ОВОС)", "owner": LEVER_OWNERS[PUBLIC_OVERSIGHT]},
+    PDK_PLAN: {"label": "План поэтапного снижения выбросов (ПДК)", "owner": LEVER_OWNERS[PDK_PLAN]},
 }
-# Значения по умолчанию — как в игре: они стоят в проекте протокола, пока владелец их не поменял.
-CONDITION_DEFAULTS = {TIMELINE: 36, PLANT_MODE: "100%", GUILT: "shared", TARIFFS: False, TAX_RELIEF: False,
-                      SENSORS: False, MORATORIUM: False, WATER: False}
-TIMELINE_MONTHS = (24, 48)
+CONDITION_DEFAULTS = {
+    TIMELINE: 36,
+    PLANT_MODE: "100%",
+    GUILT: "shared",
+    TARIFFS: False,
+    TAX_RELIEF: False,
+    SENSORS: False,
+    MORATORIUM: False,
+    WATER: False,
+    TECHNOLOGY: "basic",
+    PUBLIC_OVERSIGHT: False,
+    PDK_PLAN: False,
+}
 PLANT_MODES = ("100%", "70%")
 PLANT_REDUCED = "70%"
+TECHNOLOGY_BASIC = "basic"
+TECHNOLOGY_NDT = "ndt"
+TECHNOLOGY_MODES = (TECHNOLOGY_BASIC, TECHNOLOGY_NDT)
+TECHNOLOGY_LABELS = {TECHNOLOGY_BASIC: "базовый ремонт", TECHNOLOGY_NDT: "НДТ"}
 GUILT_ON_HOLDING = "holding"
 GUILT_ON_CITY = "city"
-GUILT_LABELS = {"shared": "обоюдная", GUILT_ON_HOLDING: "на холдинге", GUILT_ON_CITY: "на городе"}
-# Включённые «да/нет»-условия — обязательства владельца; режим комбината — только при 70%.
-YES_NO_CONDITIONS = (WATER, TARIFFS, TAX_RELIEF, SENSORS, MORATORIUM)
+GUILT_LABELS = {"shared": "обоюдная (город и холдинг)", GUILT_ON_HOLDING: "на холдинге", GUILT_ON_CITY: "на городе"}
+
+# Включённые «да/нет»-условия — обязательства владельца; режим комбината — при 70%; технология — при НДТ.
+YES_NO_CONDITIONS = (WATER, TARIFFS, TAX_RELIEF, SENSORS, MORATORIUM, PUBLIC_OVERSIGHT, PDK_PLAN)
 STANDALONE_CONDITIONS = (WATER, PLANT_MODE, SENSORS)
 RECONSTRUCTION_LABEL = "Реконструкция очистных"
-RECONSTRUCTION_OWNER = HOLDING  # владелец срока реконструкции
+RECONSTRUCTION_OWNER = LEVER_OWNERS[TIMELINE]
 
 # Голос по протоколу: None — воздержался (или не голосовал).
 VOTE_LABELS = {True: "за", False: "против", None: "воздержался"}
 GAME_VOTES = {"ЗА": True, "ПРОТИВ": False, "ВОЗДЕРЖАЛСЯ": None}
 
-# Исполнение обязательства.
+# Уровни исполнения обязательств.
 FULL = "полностью"
 PARTIAL = "частично"
 NONE = "нет"
 
-# Пороги — наша формализация; калибруются после тестового прогона.
-PAID_PART = {FULL: 1.0, PARTIAL: 0.5, NONE: 0.0}  # какая часть взноса реально внесена
-MIN_COVERAGE_TO_BUILD = 0.75
-MINOR_DEFICIT_RATIO = 0.05
-MODERATE_DEFICIT_RATIO = 0.15
-DELAY_MINOR_UNDERFUNDING = 6      # мес. при дефиците <= 5%
-DELAY_MODERATE_UNDERFUNDING = 12  # мес. при дефиците 5–15%
-DELAY_PARTIAL_RECONSTRUCTION = 12  # мес.
-DELAY_UNDERFUNDED = 24            # мес. при дефиците > 15%
-HORIZON_MONTHS = 120
+# Статусы для расширенной модели (v6, используется в metrics.py).
+OVOS_RISK_LABELS = {"low": "низкий", "elevated": "повышенный", "critical": "критический"}
+MAYOR_RESIGNATION = "Отставка и проверка СК"
+MAYOR_REELECTED = "Переизбран с поддержкой"
+MAYOR_CRITICIZED = "Удержал пост под критикой"
+GOVERNOR_RED_ZONE = "Красная зона федерального центра"
+GOVERNOR_LEADER = "Регион-лидер нацпроекта"
+GOVERNOR_NEUTRAL = "Нейтральный статус"
 
-MODEL_VERSION = 5
-
-# Каталог исходов: название, условие словами (для объяснения) и описание для отчёта и «Вестника».
+# Каталог исходов (используется model.py и web_backend/results.py для подбора иллюстраций).
 OUTCOMES = {
     "nedostroy": {
         "name": "Недострой",
         "rule": "очистные не введены к году 10",
         "description": "Через 10 лет очистные так и не введены. Река остаётся загрязнённой, временные меры к этому "
                        "времени свёрнуты, конфликт вокруг очистных продолжается.",
+    },
+    "second_accident": {
+        "name": "Повторная авария",
+        "rule": "после ввода очистных произошёл вторичный аварийный сброс",
+        "description": "Очистные введены, но спустя несколько лет произошла повторная авария со вторичным сбросом. "
+                       "Потери здоровья выросли, холдинг получил крупный внеплановый штраф, а доверие к проекту подорвано.",
+    },
+    "pdk_failure": {
+        "name": "Сорванный план",
+        "rule": "контрольные точки плана поэтапного снижения ПДК (6 и 12 мес.) сорваны",
+        "description": "Обещанный план снижения выбросов ПДК сорван на контрольных точках: налоговая льгота и мораторий "
+                       "на протесты утратили силу, холдингу начислен штраф, а конфликт с надзором и городом обострился.",
     },
     "without_residents": {
         "name": "Решили без жителей",
@@ -95,13 +139,18 @@ OUTCOMES = {
                        "обеспечен полностью. Годы ожидания с перебоями в воде подорвали доверие к "
                        "исполнителям, недовольство жителей выросло.",
     },
+    "industrial_slump": {
+        "name": "Экология ценой застоя",
+        "rule": "затяжной режим 70% мощности (дольше 24 мес.) вызвал отток жителей",
+        "description": "Очистные введены, но длительное ограничение работы градообразующего комбината до 70% "
+                       "сжало зарплаты, смежные подряды и спровоцировало ощутимый отток населения из города.",
+    },
     "open_river": {
         "name": "Открытая река",
-        "rule": "очистные введены не позже срока из протокола, все обязательства выполнены полностью, "
-                "открытые датчики работают, жители и НКО голосовали за",
-        "description": "Очистные введены в срок из протокола, а открытые эко-датчики НКО показывают всем "
-                       "состояние реки. Затраты разделены, жители и экологи участвовали в "
-                       "решении, негатив к холдингу снижается.",
+        "rule": "ввод в срок с технологией НДТ, полным исполнением обязательств, открытыми датчиками, приёмкой ОВОС, "
+                "низким риском ОВОС, поддержкой жителей и НКО, без срыва ПДК и повторной аварии",
+        "description": "Очистные модернизированы по технологии НДТ и введены в срок, а открытые датчики и общественная "
+                       "приёмка ОВОС подтверждают чистоту реки. Конфликт закрыт, город и холдинг вышли на устойчивый рост.",
     },
     "closed_data": {
         "name": "Чистая вода, закрытые данные",
@@ -129,84 +178,4 @@ OUTCOMES = {
                        "река остаётся загрязнённой, недовольство жителей растёт, конфликт администрации и "
                        "холдинга продолжается.",
     },
-}
-
-HOLDING_HIGH_SHARE = 0.70
-CITY_HIGH_SHARE = 0.50
-
-# Уровни подсистем (учебник, табл. 5).
-ACHIEVED = "достигнуто"
-PARTLY = "частично"
-FAILED = "не достигнуто"
-
-SUBSYSTEM_LABELS = {
-    "ecology": "Экология и наука",
-    "media": "Массмедиа",
-    "economy": "Экономика",
-    "law": "Право",
-    "politics": "Политика",
-}
-
-MOMENT_LABELS = {"year_1": "Через год", "commissioning": "При вводе очистных", "year_10": "Через 10 лет"}
-YEAR_1_MONTH = 12
-WATER_MAX_MONTHS = 48  # подвоз воды — до ввода очистных, но не дольше 4 лет
-LATE_WITHOUT_WATER_MONTHS = 36
-MEDIA_HOLDING_MIN_SHARE = 0.30
-
-FUNDING_FROM_OTHERS_SHARE = 0.70  # администрация получила деньги от области и холдинга
-REGION_LOW_COST_SHARE = 0.20
-
-# Источники правил для объяснения.
-SOURCE_FORMALIZATION = "наша формализация"
-SOURCE_TABLE_4 = "Учебник, 3.1, табл. 4"
-SOURCE_TABLE_5_LAW = "Учебник, 3.1, табл. 5 («Право»)"
-SOURCE_TABLE_5_ECONOMY = "Учебник, 3.1, табл. 5 («Экономика»)"
-SOURCE_OUTCOMES = "каталог исходов (наша формализация)"
-
-SOURCE_TABLES_4_5 = "Учебник, 3.1, табл. 4, 5"
-SOURCE_TABLES_5_7 = "Учебник, 3.1, табл. 5, 7"
-SOURCE_TABLE_5_POLITICS = "Учебник, 3.1, табл. 5 («Политика»); методичка"
-
-# Поправки от условий протокола к уровням подсистем: текст для объяснения и опора.
-GUILT_HOLDING_CORRECTION = "guilt_holding"
-GUILT_CITY_CORRECTION = "guilt_city"
-CORRECTIONS = {
-    PLANT_MODE: (
-        "Режим комбината 70% до ввода очистных: «Экология и наука» не ниже «частично» — сбросов меньше; "
-        "«Экономика» не выше «частично» — падают занятость и выручка",
-        "наша формализация по учебнику, 3.1, табл. 5 («Экономика»: уровень занятости)"),
-    GUILT_HOLDING_CORRECTION: (
-        "Вина за аварию признана за холдингом: «Массмедиа» через год не выше «частично» — негатив к холдингу не "
-        "упадёт до 60%, если вина официально на нём",
-        "наша формализация по учебнику, 3.1, табл. 5 («Массмедиа»: негативный имидж компании)"),
-    GUILT_CITY_CORRECTION: (
-        "Вина за аварию признана за городом: «Политика» не выше «частично» — подорвано доверие к местной власти",
-        "наша формализация по учебнику, 3.1, табл. 5 («Политика»: индекс доверия к местной власти)"),
-    MORATORIUM: (
-        "Мораторий на протесты — мера на время работ: до ввода очистных «Политика» не ниже «частично»; через 10 лет "
-        "он не учитывается",
-        "наша формализация по учебнику, 3.1, табл. 5 («Политика»: число публичных конфликтов)"),
-}
-
-# Почему подсистема получила уровень: критерий словами и опора.
-SUBSYSTEM_CRITERIA = {
-    "ecology": (SOURCE_TABLES_4_5, {
-        ACHIEVED: "очистные введены, открытые датчики выполнены полностью",
-        PARTLY: "очистные введены без открытых датчиков или жителям пока возят воду",
-        FAILED: "нет ни очистных, ни подвоза воды"}),
-    "media": (SOURCE_TABLES_5_7, {
-        ACHIEVED: "холдинг полностью внёс заметную долю (от 30%), а открытые датчики публикуют данные",
-        PARTLY: "есть только одно из двух: заметный вклад холдинга или открытые данные",
-        FAILED: "нет ни заметного вклада холдинга, ни открытых данных"}),
-    "economy": (SOURCE_TABLE_5_ECONOMY, {
-        ACHIEVED: "нагрузка по смете распределена: холдинг меньше 70%, администрация меньше 50%",
-        PARTLY: "доля в смете достигает 70% у холдинга или 50% у администрации"}),
-    "law": (SOURCE_TABLE_5_LAW, {
-        ACHIEVED: "открытые датчики и все включённые условия выполнены полностью",
-        PARTLY: "датчики работают не полностью или не все включённые условия выполнены",
-        FAILED: "открытые датчики не включены в протокол или не выполняются"}),
-    "politics": (SOURCE_TABLE_5_POLITICS, {
-        ACHIEVED: "жители голосовали «за», и вода у них есть",
-        PARTLY: "жители не поддержали протокол или остались без надёжной воды, но до массовых протестов не дошло",
-        FAILED: "жители и НКО не поддержали протокол, или очистных нет, или жители долго без воды"}),
 }

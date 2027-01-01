@@ -1,4 +1,6 @@
-"""Advice on individual questionnaire answers based on a finished protocol."""
+"""Advice on strategic questionnaire answers based on a finished protocol."""
+
+from __future__ import annotations
 
 from math import ceil
 
@@ -6,7 +8,7 @@ from pydantic import BaseModel
 
 from negotiation_game.report import format_money
 
-from .questionnaires import MILLION, QUESTIONNAIRES
+from .questionnaires import MILLION, RAW_TEMPLATE, questionnaires_for_scenario
 
 
 class AnswerAdvice(BaseModel):
@@ -27,9 +29,15 @@ def _sentence(text: str) -> str:
 
 
 def questionnaire_review(state: dict, role_id: str, answers: dict) -> QuestionnaireReview:
+    scenario_id = (state.get("settings") or {}).get("scenario_id") or (state.get("scenario") or {}).get("scenario_id")
+    questionnaires = questionnaires_for_scenario(scenario_id)
+    fields = {field["id"]: field for field in questionnaires[role_id]["fields"]}
+
     protocol = {item["item_id"]: item for item in (state.get("protocol") or {}).get("items", [])}
-    funding = {row["role_id"]: row["amount_rub"]
-               for row in protocol.get("project_funding", {}).get("funding", [])}
+    funding = {
+        row["role_id"]: row["amount_rub"]
+        for row in protocol.get("project_funding", {}).get("funding", [])
+    }
     total = state["scenario"]["total_cost_rub"]
     collected = sum(round(value * 100) for value in funding.values()) / 100
     gap = max(0, round(total - collected, 2))
@@ -38,86 +46,48 @@ def questionnaire_review(state: dict, role_id: str, answers: dict) -> Questionna
         context = _sentence(f"В проекте протокола было {format_money(collected)} из {format_money(total)}")
         context += " " + (_sentence(f"Не хватило {format_money(gap)}") if gap else "Смету закрыли.")
 
-    fields = {field["id"]: field for field in QUESTIONNAIRES[role_id]["fields"]}
-    items = []
+    items: list[AnswerAdvice] = []
 
-    def recommend(field_id, value, reason):
+    def recommend(field_id: str, value, reason: str) -> None:
+        if field_id not in fields or field_id not in answers:
+            return
         field = fields[field_id]
 
-        def label(answer):
+        def label(answer) -> str:
             if "number_range" in field:
                 return f"{answer} {field['number_range']['unit']}"
-            return next(option["label"] for option in field["options"] if option["value"] == answer)
+            return next(
+                (option["label"] for option in field["options"] if option["value"] == answer),
+                str(answer),
+            )
 
-        items.append(AnswerAdvice(field_id=field_id, question=field["label"], chosen=label(answers[field_id]),
-                                  suggested=label(value), reason=reason))
+        items.append(
+            AnswerAdvice(
+                field_id=field_id,
+                question=field["label"],
+                chosen=label(answers[field_id]),
+                suggested=label(value),
+                reason=reason,
+            )
+        )
 
-    def agreed(key):
-        return protocol.get(key, {}).get("value")
-
-    all_answers = {role["role_id"]: role.get("answers") or {} for role in state["settings"]["roles"]}
-    if role_id == "city_administration" and (all_answers.get("city_residents") or {}).get("water_supply"):
-        water = ("В проекте закрепили подвоз, который жители отметили обязательным условием."
-                 if agreed("water_supply") else
-                 "Жители выбрали обязательный подвоз, а в проекте протокола он отсутствовал.")
-        recommend("water_supply", True, water + " Если включите подвоз, укажите комфортный взнос и потолок до 10 млн ₽.")
-    elif role_id == "industrial_holding":
-        if (all_answers.get("environmental_ngo") or {}).get("plant_mode") == "70%":
-            recommend("plant_mode", "70%", "НКО выбрала требование о снижении мощности до 70%. "
-                      "Выберите этот режим, если готовы к уступке по мощности.")
-        else:
-            recommend("tax_relief", answers["tax_relief"], "Увяжите требование о льготах с комфортным взносом. "
-                      "Если льготы обязательны, они нужны при взносе выше комфортного уровня.")
-    elif role_id == "regional_government":
-        holding = funding.get("industrial_holding")
-        reason = _sentence(f"В проекте взнос холдинга составил {format_money(holding)}") + " " if holding is not None else ""
-        recommend("holding_min", answers["holding_min"],
-                  reason + "Сохраните этот минимум, если область готова выделять средства только при таком участии холдинга.")
-    elif role_id == "city_residents":
-        if not agreed("water_supply") or not agreed("tariffs_freeze"):
-            if not agreed("water_supply"):
-                reason = ("Вы уже отметили подвоз обязательным, но мэрия не включила его в проект. "
-                          "Сохраните этот ответ, если подвоз остаётся вашим приоритетом."
-                          if answers["water_supply"] else
-                          "В проекте отсутствовал подвоз воды. Отметьте его обязательным, "
-                          "если это ваше главное требование до ввода очистных.")
-                recommend("water_supply", True, reason)
-            if not agreed("tariffs_freeze"):
-                reason = ("Вы уже требовали заморозку тарифов, но она не вошла в проект. "
-                          "Сохраните этот ответ, если защита от повышения остаётся вашим приоритетом."
-                          if answers["tariffs_freeze"] else
-                          "В проекте не закрепили заморозку тарифов. "
-                          "Выберите её как обязательное условие, если хотите защитить жителей от повышения.")
-                recommend("tariffs_freeze", True, reason)
-        else:
-            recommend("water_supply", True, "В проекте уже были подвоз и заморозка тарифов. "
-                      "Сохраните подвоз как обязательное условие, если хотите закрепить эту защиту за ролью.")
-    elif role_id == "environmental_ngo":
-        reason = ("В проекте уже были открытые датчики. Сохраните публичный доступ к замерам как требование."
-                  if agreed("open_sensors") else
-                  "В проекте отсутствовали открытые датчики. Отметьте их обязательными, если нужен публичный контроль.")
-        recommend("open_sensors", True, reason)
-        if agreed("plant_mode") == "100%":
-            recommend("plant_mode", "70%", "В проекте сохранили полную мощность. "
-                      "Выберите 70%, если для НКО важно ограничить производство до запуска очистных.")
+    ovos_status = (state.get("protocol") or {}).get("ovos_status") or {}
+    ovos_risk = ovos_status.get("ovos_risk")
+    review_msgs = RAW_TEMPLATE["review_messages"]
 
     if gap and funding and "max_money" in answers:
-        field_id = "start_money" if "start_money" in answers else "comfort_money"
-        cap = answers["max_money"]
-        if role_id == "city_administration" and agreed("water_supply"):
-            cap = min(cap, 10)
-        amount = min(cap, ceil((funding.get(role_id, 0) + gap) / MILLION))
-        if amount > answers[field_id] and not (role_id == "city_administration" and items):
-            recommend(field_id, amount, "В проекте остался дефицит. Выберите этот взнос, если готовы "
-                      "раньше предложить больше средств в пределах своего потолка.")
+        max_allowed = fields["max_money"]["number_range"]["maximum"]
+        suggested = min(max_allowed, ceil((funding.get(role_id, 0) + gap) / MILLION))
+        if suggested > answers["max_money"]:
+            recommend("max_money", suggested, review_msgs["deficit_max_money"])
 
-    if not items:
-        if "holding_demand" in answers:
-            recommend("holding_demand", answers["holding_demand"], "Сохраните этот нижний порог, "
-                      "если такой вклад холдинга всё ещё нужен городу для софинансирования.")
-        else:
-            fallback_id = next((field_id for field_id in fields if field_id in answers and field_id != "custom_instructions"), None)
-            if fallback_id is not None:
-                recommend(fallback_id, answers[fallback_id],
-                          "Сохраните этот ответ, если выбранный приоритет остаётся важным для следующей партии.")
+    if ovos_risk == "critical" and answers.get("risk_appetite") != "conservative":
+        recommend("risk_appetite", "conservative", review_msgs["critical_ovos_risk"])
+
+    if state.get("protocol_status") == "rejected" and answers.get("negotiation_style") == "competing":
+        recommend("negotiation_style", "compromising", review_msgs["rejected_style"])
+
+    if not items and "goal_priority" in answers:
+        recommend("goal_priority", answers["goal_priority"], review_msgs["keep_goal_priority"])
+
     return QuestionnaireReview(context=context, items=items)

@@ -642,6 +642,130 @@ a {
 }
 
 /* ==========================================================================
+   ЭКРАН 1Б: SCENARIOS (Выбор сценария) & БРИФИНГ РОЛИ
+   ========================================================================== */
+.scenario-tagline {
+  margin-top: 8px;
+  font-size: var(--text-body);
+  line-height: 22px;
+  color: var(--muted);
+  max-width: 68ch;
+}
+
+.scenario-story {
+  display: grid;
+  gap: 14px;
+  margin-bottom: 28px;
+}
+
+.scenario-dilemma {
+  padding-left: 14px;
+  border-left: 2px solid var(--ink);
+  color: #222222;
+}
+
+.scenario-facts {
+  padding-bottom: 40px;
+}
+
+.scenario-facts h3 {
+  margin-top: 22px;
+}
+
+.scenario-link {
+  width: 100%;
+  justify-content: space-between;
+  color: var(--muted);
+}
+
+.scenario-link.active,
+.scenario-link[aria-current="true"] {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.scenario-link:hover:not(:disabled) {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.scenario-link-diff {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 400;
+  flex: none;
+}
+
+.role-briefing {
+  margin-bottom: 28px;
+  padding: 18px 20px;
+  border-left: 2px solid var(--ink);
+  background: var(--surface-alt);
+  display: grid;
+  gap: 10px;
+  animation: viewEnter 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.role-briefing-top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px 16px;
+}
+
+.role-briefing-meta {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.role-briefing-switch {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  color: var(--muted);
+}
+
+.role-briefing-switch:hover {
+  color: var(--ink);
+}
+
+.role-briefing-goal {
+  font-size: var(--text-section);
+  font-weight: 700;
+  line-height: 24px;
+  color: var(--ink);
+}
+
+.role-briefing-hook {
+  font-size: var(--text-body);
+  line-height: 22px;
+  color: #222222;
+}
+
+.role-briefing-kpi {
+  font-size: var(--text-body);
+  line-height: 22px;
+  font-weight: 700;
+  color: var(--ink);
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.role-briefing-focus {
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--muted);
+}
+
+/* ==========================================================================
    ЭКРАН 2: INSTRUCTION (Инструкция)
    ========================================================================== */
 .video-container {
@@ -1431,6 +1555,79 @@ input[type="checkbox"] {
   padding: 3px 0;
 }
 
+.protocol-ovos {
+  margin-top: 16px;
+}
+
+.ovos-subtitle {
+  margin: 14px 0 0;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.ovos-warnings-list dd {
+  font-weight: 400;
+  text-align: left;
+  max-width: 68%;
+}
+
+.protocol-warnings {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: var(--text-body);
+  line-height: 20px;
+}
+
+.protocol-warnings li + li {
+  margin-top: 4px;
+}
+
+.metrics-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 10px;
+  font-size: var(--text-body);
+}
+
+.metrics-table th,
+.metrics-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.metrics-table th {
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.metrics-table td.num {
+  text-align: right;
+  white-space: nowrap;
+  font-weight: 700;
+}
+
+.metric-alert {
+  color: var(--err);
+}
+
+.kpi-breakdown {
+  margin-top: 12px;
+}
+
+.kpi-breakdown h4 {
+  font-size: var(--text-body);
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
 .indicators dd,
 .vote-list dd {
   text-align: right;
@@ -1538,6 +1735,117 @@ input[type="checkbox"] {
 
 .final-cases {
   margin-bottom: 32px;
+}
+
+.final-fates {
+  margin-bottom: 32px;
+}
+
+.fates-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 12px;
+}
+
+.fate-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 290px;
+  padding: 20px 18px 16px;
+  border: none;
+  border-radius: 0;
+  background: #ececea;
+}
+
+.fate-top {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fate-role {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0;
+}
+
+.fate-title {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 24px;
+  color: var(--ink);
+}
+
+.fate-status {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: -4px;
+}
+
+.fate-summary {
+  font-size: 14px;
+  line-height: 20px;
+  color: #222222;
+}
+
+.fate-tags-line {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--muted);
+}
+
+.fate-footer {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.fate-benefit {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fate-benefit-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.fate-benefit-value {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.fate-swatch {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.fate-swatch-danger {
+  background: var(--err);
+}
+
+.fate-swatch-warning {
+  background: #9a6b00;
+}
+
+.fate-swatch-success {
+  background: #1f5a38;
+}
+
+.fate-swatch-neutral {
+  background: #666666;
 }
 
 .real-cases-list {
@@ -2050,6 +2358,9 @@ input[type="checkbox"] {
   .real-cases-list {
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
+  }
+  .fates-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

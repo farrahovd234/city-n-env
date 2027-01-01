@@ -4,11 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from .catalog import (CONDITIONS, CORRECTIONS, FULL, MIN_COVERAGE_TO_BUILD, NONE, PARTIAL, RECONSTRUCTION_OWNER,
-                      ROLE_LABELS, SENSORS, SOURCE_FORMALIZATION, SOURCE_OUTCOMES, SOURCE_TABLE_4,
-                      SOURCE_TABLE_5_LAW, SUBSYSTEM_CRITERIA, SUBSYSTEM_LABELS, VOTE_LABELS, WATER, WATER_MAX_MONTHS)
+from .catalog import (CONDITIONS, FULL, NONE, PARTIAL, RECONSTRUCTION_OWNER,
+                      ROLE_LABELS, SENSORS, VOTE_LABELS, WATER)
+from .config import execution_config, water_max_months
 from .protocol import Protocol, meets_funding_threshold
 from .report import millions
+
+SOURCE_FORMALIZATION = "наша формализация"
+SOURCE_OVOS_MONITORING = "процедура ОВОС и мониторинг (наша формализация)"
+SOURCE_OUTCOMES = "каталог исходов (наша формализация)"
 
 
 def rule(step: str, text: str, source: str) -> dict[str, str]:
@@ -45,14 +49,19 @@ def execution_rules(protocol: Protocol, facts: dict[str, Any]) -> list[dict[str,
 
     if SENSORS not in protocol.included:
         rules.append(rule("Исполнение", "Открытые датчики не включены в протокол: независимого контроля нет, "
-                                        "истинное состояние реки неизвестно.", SOURCE_TABLE_4))
+                                        "истинное состояние реки неизвестно.", SOURCE_OVOS_MONITORING))
     elif facts["monitoring_ok"]:
         rules.append(rule("Исполнение", "Открытые датчики НКО публикуют данные, доступные всем сторонам.",
-                          SOURCE_TABLE_5_LAW))
+                          SOURCE_OVOS_MONITORING))
     return rules
 
 
-def money_rules(protocol: Protocol, facts: dict[str, Any]) -> list[dict[str, str]]:
+def money_rules(
+    protocol: Protocol,
+    facts: dict[str, Any],
+    *,
+    config: dict[str, Any] | None = None,
+) -> list[dict[str, str]]:
     paid, total = facts["paid"], protocol.total_cost
     covered = f"По модели внесено {millions(paid)} из {millions(total)} млн ₽"
     if not protocol.accepted:
@@ -62,8 +71,10 @@ def money_rules(protocol: Protocol, facts: dict[str, Any]) -> list[dict[str, str
             f"{months:+d} — {reason}" for months, reason in facts["delays"]
         ]
         text = f"{covered} → очистные введены на {facts['month']}-м месяце: " + ", ".join(delays) + "."
-    elif not meets_funding_threshold(paid, total):
-        text = f"{covered}, меньше {MIN_COVERAGE_TO_BUILD:.0%} → очистные не введены за 10 лет."
+    elif not meets_funding_threshold(paid, total, config=config):
+        exec_cfg = config["execution"] if config is not None else execution_config()
+        min_coverage = float(exec_cfg["min_coverage_to_build"])
+        text = f"{covered}, меньше {min_coverage:.0%} → очистные не введены за 10 лет."
     elif facts["reconstruction"] == NONE:
         text = f"{covered}. Реконструкция не выполняется, поэтому очистные не введены."
     else:
@@ -71,37 +82,81 @@ def money_rules(protocol: Protocol, facts: dict[str, Any]) -> list[dict[str, str
         text = f"{covered}. Расчётный ввод на {month}-м месяце выходит за десятилетний горизонт."
     rules = [rule("Деньги и сроки", text, SOURCE_FORMALIZATION)]
     if facts["late_water_gap"]:
+        w_max = int(config["water_max_months"]) if config is not None else water_max_months()
         if WATER in facts["acting"]:
-            text = f"Подвоз действовал до {WATER_MAX_MONTHS}-го месяца, очистные ввели на {facts['month']}-м месяце."
+            text = f"Подвоз действовал до {w_max}-го месяца, очистные ввели на {facts['month']}-м месяце."
         else:
             text = "На время задержки ввода очистных подвоз воды не был обеспечен полностью."
         rules.append(rule("Временные меры", text, SOURCE_FORMALIZATION))
+    ovos = facts.get("ovos_challenge") or {}
+    for trigger in ovos.get("triggers") or ():
+        rules.append(rule(
+            "ОВОС",
+            f"Сработал триггер оспаривания ОВОС «{trigger['label']}»: +{trigger['delay_months']} мес. к сроку, "
+            f"штраф холдингу −{trigger['fine_mln']:g} млн ₽.",
+            SOURCE_FORMALIZATION,
+        ))
+    pdk = facts.get("pdk_breach") or {}
+    if pdk.get("breached"):
+        annulled = ", ".join(CONDITIONS[cid]["label"] for cid in pdk.get("annulled") or ())
+        suffix = f"; аннулированы: {annulled}" if annulled else ""
+        rules.append(rule(
+            "ПДК",
+            f"Срыв контрольных точек ПДК ({'; '.join(pdk['reasons'])}): штраф холдингу −{pdk['fine_mln']:g} млн ₽{suffix}.",
+            SOURCE_FORMALIZATION,
+        ))
     return rules
 
 
-def state_rules(state: dict[str, Any]) -> list[dict[str, str]]:
-    year_10 = state["year_10"]["subsystems"]
-    rules = []
-    for subsystem, label in SUBSYSTEM_LABELS.items():
-        source, criteria = SUBSYSTEM_CRITERIA[subsystem]
-        level = year_10[subsystem]
-        correction = state["year_10"]["corrected"].get(subsystem)
-        if correction:
-            rules.append(rule("Состояние города", f"{label} через 10 лет — {level}: уровень задан условием "
-                                                  "протокола, см. поправку ниже.", CORRECTIONS[correction][1]))
-        else:
-            rules.append(rule("Состояние города", f"{label} через 10 лет — {level}: {criteria[level]}.", source))
+def fired_rules(
+    protocol: Protocol,
+    facts: dict[str, Any],
+    outcome: dict[str, str],
+    *,
+    repeat_accident: dict[str, Any] | None = None,
+    protest_risk: dict[str, Any] | None = None,
+    sabotages: dict[str, dict[str, Any]] | None = None,
+    config: dict[str, Any] | None = None,
+) -> list[dict[str, str]]:
+    rules = execution_rules(protocol, facts) + money_rules(protocol, facts, config=config)
+    if repeat_accident and repeat_accident.get("rolled") and repeat_accident.get("occurred"):
+        rules.append(rule(
+            "Повторная авария",
+            f"При вероятности {repeat_accident['risk_pct']}% произошёл вторичный сброс: "
+            f"+20% к ущербу здоровью, штраф холдингу −{repeat_accident['fine_mln']:g} млн ₽ "
+            f"(seed {repeat_accident['seed']}).",
+            SOURCE_FORMALIZATION,
+        ))
+    if protest_risk and protest_risk.get("rolled") and protest_risk.get("occurred"):
+        esg_text = f"{protest_risk['esg_penalty_mln']:+g}".replace("-", "−")
+        mig_text = f"{protest_risk['migration_penalty']:+d}".replace("-", "−")
+        rules.append(rule(
+            "Протесты и иски",
+            f"При вероятности {protest_risk['risk_pct']}% ({protest_risk['label']}) вспыхнули протесты и забастовка: "
+            f"HLD −{protest_risk['fine_holding_mln']:g} млн ₽, REG −{protest_risk['fine_region_mln']:g} млн ₽, "
+            f"ADM −{protest_risk['fine_admin_mln']:g} млн ₽, ESG {esg_text} млн ₽, "
+            f"миграция {mig_text} чел. (seed {protest_risk['seed']}).",
+            SOURCE_FORMALIZATION,
+        ))
+    if sabotages:
+        for item in sabotages.values():
+            if not item.get("triggered"):
+                continue
+            effects = []
+            for field, label in (
+                ("fine_holding_mln", "HLD −"),
+                ("fine_region_mln", "REG −"),
+                ("fine_admin_mln", "ADM −"),
+            ):
+                val = float(item.get(field) or 0.0)
+                if val:
+                    effects.append(f"{label}{val:g} млн ₽")
+            esg_val = float(item.get("esg_penalty_mln") or 0.0)
+            if esg_val:
+                effects.append(f"ESG {esg_val:+g} млн ₽".replace("-", "−"))
+            title = str(item.get("title") or "Кризисное событие")
+            reason = str(item.get("reason") or "")
+            summary = f"{title} ({reason}): {', '.join(effects)}." if reason else f"{title}: {', '.join(effects)}."
+            rules.append(rule(title, summary, SOURCE_FORMALIZATION))
+    rules.append(rule("Исход", f"Исход «{outcome['name']}»: {outcome['rule']}.", SOURCE_OUTCOMES))
     return rules
-
-
-def correction_rules(state: dict[str, Any]) -> list[dict[str, str]]:
-    fired = dict.fromkeys(correction for moment in state.values() for correction in moment["corrected"].values())
-    return [rule("Поправки условий", f"{CORRECTIONS[correction][0]}.", CORRECTIONS[correction][1])
-            for correction in fired]
-
-
-def fired_rules(protocol: Protocol, facts: dict[str, Any], state: dict[str, Any],
-                outcome: dict[str, str]) -> list[dict[str, str]]:
-    return (execution_rules(protocol, facts) + money_rules(protocol, facts) + state_rules(state)
-            + correction_rules(state)
-            + [rule("Исход", f"Исход «{outcome['name']}»: {outcome['rule']}.", SOURCE_OUTCOMES)])

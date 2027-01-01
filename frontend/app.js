@@ -13,10 +13,23 @@
   };
   const voteLabels = { for: 'За', against: 'Против', abstain: 'Воздержался' };
   const fundingLabels = {
-    start_money: 'Первое предложение по взносу',
-    comfort_money: 'Желаемый взнос',
-    max_money: 'Потолок взноса',
+    max_money: 'Потолок взноса в смету',
   };
+  const roleDisplayOrder = [
+    'city_administration',
+    'industrial_holding',
+    'regional_government',
+    'city_residents',
+    'environmental_ngo',
+  ];
+  const roleDefaultNames = {
+    city_administration: 'Администрация',
+    industrial_holding: 'Промкомплекс',
+    regional_government: 'Регион',
+    city_residents: 'Жители',
+    environmental_ngo: 'Эко-НКО',
+  };
+  const selectedScenarioKey = 'city_n_selected_scenario';
   const formatNumber = new Intl.NumberFormat('ru-RU');
   const savedGame = 'city_n_game_id';
   const draftKey = (id) => `city_n_draft_${id}`;
@@ -30,11 +43,18 @@
     ['holding', 'Холдинг'],
     ['city', 'Город'],
   ]);
+  const technologyLabels = new Map([
+    ['basic', 'Базовый ремонт'],
+    ['ndt', 'НДТ'],
+  ]);
   const outcomeIdByTitle = new Map([
     ['Открытая река', 'open_river'],
     ['Чистая вода, закрытые данные', 'closed_data'],
     ['Компромисс', 'compromise'],
+    ['Экология ценой застоя', 'industrial_slump'],
     ['Решили без жителей', 'without_residents'],
+    ['Сорванный план', 'pdk_failure'],
+    ['Повторная авария', 'second_accident'],
     ['Долгострой', 'dolgostroy'],
     ['Недострой', 'nedostroy'],
     ['Каждый сам за себя', 'each_for_self'],
@@ -69,6 +89,36 @@
       {
         city: 'Ревда, Свердловская область (запуск 2025 года)',
         summary: 'После многолетних судов и перераспределения обязательств между муниципальным, областным водоканалами и подрядчиками новые очистные на 20 тыс. м³/сут удалось довести до тестового пуска через серию хозяйственных компромиссов.',
+      },
+    ],
+    industrial_slump: [
+      {
+        city: 'Байкальск, Иркутская область',
+        summary: 'Экологические ограничения и закрытие градообразующего БЦБК резко улучшили перспективы очистки озера, но обернулись сокращением рабочих мест, спадом доходов и длительным оттоком трудоспособного населения из моногорода.',
+      },
+      {
+        city: 'Карабаш и моногорода Урала',
+        summary: 'В периоды жёсткого снижения загрузки металлургических мощностей ради снижения выбросов города сталкиваются с падением зарплат смежников и обострением дилеммы между чистым воздухом и занятостью.',
+      },
+    ],
+    pdk_failure: [
+      {
+        city: 'Магнитогорск и промышленные центры Южного Урала',
+        summary: 'При несоблюдении промежуточных этапов снижения выбросов надзорные органы отзывают послабления и начисляют оборотные штрафы, возвращая конфликт между предприятиями и общественностью в судебную плоскость.',
+      },
+      {
+        city: 'Норильск и проекты «Чистого воздуха»',
+        summary: 'Сдвиг промежуточных контрольных точек модернизации при сохранении высокой загрузки старых цехов усиливает претензии Росприроднадзора и прокуратуры, сводя на нет эффект формальных экологических соглашений.',
+      },
+    ],
+    second_accident: [
+      {
+        city: 'Норильск (разлив 2020 года)',
+        summary: 'Повторное разрушение промышленной инфраструктуры на фоне износа и недостаточного контроля привело к масштабному вторичному загрязнению водоёмов, многомиллиардным штрафам и жёсткому пересмотру надзорных требований.',
+      },
+      {
+        city: 'Промышленные сбросы в бассейне Волги и Камы',
+        summary: 'Даже после локальных ремонтов очистных сооружений отсутствие комплексной модернизации и независимого круглосуточного мониторинга оборачивалось залповыми повторными сбросами и новой волной жалоб жителей.',
       },
     ],
     without_residents: [
@@ -125,6 +175,7 @@
 
   function conditionValue(id, value) {
     if (id === 'guilt' && guiltLabels.has(value)) return guiltLabels.get(value);
+    if (id === 'technology' && technologyLabels.has(value)) return technologyLabels.get(value);
     return typeof value === 'boolean' ? (value ? 'Да' : 'Нет') : readableValue(value);
   }
 
@@ -134,7 +185,7 @@
       .replace(/[ \t]*\(\s*vote\s*[:=]\s*["'«]?(?:for|against|abstain|none)\b["'»]?\s*\)/gi, '')
       .replace(/\bvote\s*[:=]\s*["'«]?(for|against|abstain|none)\b["'»]?/gi,
         (_code, vote) => votes[vote.toLowerCase()])
-      .replace(/(?:\bguilt\s*[:=]\s*)?["'«]?\bshared\b["'»]?/gi, 'разделённая ответственность');
+      .replace(/(?:\bguilt\s*[:=]\s*)?["'«]?\bshared\b["'»]?/gi, 'обоюдная вина города и холдинга');
   }
 
   function mergeAnalysis(previous, report) {
@@ -197,6 +248,9 @@
       this.accountEnabled = accountEnabled;
       this.game = null;
       this.draft = null;
+      this.scenariosCatalog = null;
+      this.scenariosPromise = null;
+      this.selectedScenarioId = null;
       this.cursor = 0;
       this.messages = new Map();
       this.rounds = new Map();
@@ -260,12 +314,14 @@
       };
       $('analysis-role').onchange = () => this.resumeAnalysis();
       $('open-assistant').onclick = () => { window.location.hash = 'assistant'; };
+      $('play-scenario-btn').onclick = () => void this.playSelectedScenario();
       $('finish-game').onclick = () => {
         this.clear();
         this.navigate('start');
       };
       this.bindAutoHideScrollbars();
       this.initStartSlideshow();
+      void this.loadScenarios().catch(() => {});
       void this.restore();
     }
 
@@ -410,6 +466,156 @@
       }
     }
 
+    async loadScenarios() {
+      if (this.scenariosCatalog) return this.scenariosCatalog;
+      if (!this.scenariosPromise) {
+        this.scenariosPromise = fetch('/api/v1/scenarios', { cache: 'no-store' })
+          .then(async (response) => {
+            const payload = await response.json().catch(() => null);
+            if (!response.ok || !payload?.scenarios?.length) {
+              throw new Error(payload?.message || 'Не удалось загрузить список сценариев.');
+            }
+            this.scenariosCatalog = payload;
+            return payload;
+          })
+          .finally(() => {
+            this.scenariosPromise = null;
+          });
+      }
+      return this.scenariosPromise;
+    }
+
+    scenarioCard(scenarioId) {
+      return this.scenariosCatalog?.scenarios?.find((item) => item.id === scenarioId) || null;
+    }
+
+    preferredScenarioId() {
+      const ids = new Set((this.scenariosCatalog?.scenarios || []).map((item) => item.id));
+      const stored = localStorage.getItem(selectedScenarioKey);
+      if (stored && (!ids.size || ids.has(stored))) return stored;
+      const fromGame = this.draft?.scenarioId || this.game?.settings?.scenario_id || this.game?.scenario?.scenario_id;
+      if (fromGame && (!ids.size || ids.has(fromGame))) return fromGame;
+      return this.scenariosCatalog?.default_scenario || 'boiling_point';
+    }
+
+    async openScenariosScreen() {
+      this.screen('scenarios');
+      this.notice('scenario-load-error');
+      try {
+        await this.loadScenarios();
+        if (!this.selectedScenarioId || !this.scenarioCard(this.selectedScenarioId)) {
+          this.selectedScenarioId = this.preferredScenarioId();
+        }
+        this.renderScenarios();
+      } catch (error) {
+        this.notice('scenario-load-error', error.message || 'Не удалось загрузить сценарии.');
+      }
+    }
+
+    selectScenario(scenarioId) {
+      if (!this.scenarioCard(scenarioId)) return;
+      this.selectedScenarioId = scenarioId;
+      localStorage.setItem(selectedScenarioKey, scenarioId);
+      if (this.game?.status === 'draft' && this.draft) {
+        this.draft.scenarioId = scenarioId;
+        this.syncSettingsToScenario();
+        this.saveDraft();
+        if (this.selectedRole) this.selectRole(this.selectedRole);
+      }
+      this.renderScenarios();
+      $('main-info-col').scrollTop = 0;
+    }
+
+    renderScenarios() {
+      const catalog = this.scenariosCatalog;
+      if (!catalog?.scenarios?.length) return;
+      const nav = $('scenarios-nav');
+      nav.replaceChildren();
+      const activeId = this.selectedScenarioId || catalog.default_scenario;
+      for (const card of catalog.scenarios) {
+        const li = element('li');
+        const btn = element('button', null, 'menu-btn role-link scenario-link');
+        btn.type = 'button';
+        btn.dataset.scenarioId = card.id;
+        const active = card.id === activeId;
+        if (active) btn.setAttribute('aria-current', 'true');
+        btn.classList.toggle('active', active);
+        btn.append(
+          element('span', card.title),
+          element('span', card.difficulty_label, 'scenario-link-diff'),
+        );
+        btn.onclick = () => this.selectScenario(card.id);
+        li.append(btn);
+        nav.append(li);
+      }
+
+      const card = this.scenarioCard(activeId) || catalog.scenarios[0];
+      if (!card) return;
+      const photo = $('scenario-photo');
+      photo.src = `assets/scenarios/${encodeURIComponent(card.id)}.jpg`;
+      photo.alt = card.title;
+      $('scenario-meta').textContent = `${card.difficulty_label} · Смета ${formatNumber.format(card.project_cost_millions)} млн ₽ · Резервы ${formatNumber.format(card.total_reserves_millions)} млн ₽`;
+      $('scenario-title').textContent = card.title;
+      $('scenario-tagline').textContent = card.tagline;
+      $('scenario-prologue').textContent = card.prologue_ui;
+      $('scenario-dilemma').textContent = card.dilemma_ui;
+
+      const numbers = $('scenario-numbers');
+      numbers.replaceChildren();
+      const addRow = (dt, dd) => {
+        const row = element('div');
+        row.append(element('dt', dt), element('dd', dd));
+        numbers.append(row);
+      };
+      addRow('Смета реконструкции', `${formatNumber.format(card.project_cost_millions)} млн ₽`);
+      addRow('Суммарные резервы сторон', `${formatNumber.format(card.total_reserves_millions)} млн ₽`);
+      for (const roleId of roleDisplayOrder) {
+        const budget = card.budgets_millions?.[roleId];
+        if (budget === undefined) continue;
+        const name = this.game?.scenario?.roles?.find((r) => r.id === roleId)?.name || roleDefaultNames[roleId];
+        addRow(`Резерв: ${name}`, `${formatNumber.format(budget)} млн ₽`);
+      }
+
+      const condWrap = $('scenario-conditions-wrap');
+      const condList = $('scenario-conditions');
+      condList.replaceChildren();
+      const conds = card.aggravating_conditions_ui || [];
+      condWrap.hidden = !conds.length;
+      for (const text of conds) condList.append(element('li', text));
+    }
+
+    async playSelectedScenario() {
+      const btn = $('play-scenario-btn');
+      await this.act(async () => {
+        btn.setAttribute('aria-busy', 'true');
+        btn.disabled = true;
+        try {
+          if (!this.scenariosCatalog) await this.loadScenarios();
+          const chosenId = this.selectedScenarioId || this.preferredScenarioId();
+          localStorage.setItem(selectedScenarioKey, chosenId);
+          if (this.game && this.game.status === 'draft') {
+            this.draft.scenarioId = chosenId;
+            this.syncSettingsToScenario();
+            this.saveDraft();
+            if (this.selectedRole) this.selectRole(this.selectedRole);
+            this.navigate('settings');
+            return;
+          }
+          if (this.game) this.clear();
+          const key = sessionStorage.getItem(createKey) || requestKey();
+          sessionStorage.setItem(createKey, key);
+          const snapshot = await api('', 'POST', undefined, key);
+          sessionStorage.removeItem(createKey);
+          this.selectedScenarioId = chosenId;
+          this.apply(snapshot, true);
+          this.navigate('settings');
+        } finally {
+          btn.disabled = false;
+          btn.removeAttribute('aria-busy');
+        }
+      });
+    }
+
     clear(keepDraft = false) {
       clearTimeout(this.pollTimer);
       this.finishSpeechReveal();
@@ -423,7 +629,7 @@
       }
       sessionStorage.removeItem(savedGame);
       if (localStorage.getItem(savedGame) === id) localStorage.removeItem(savedGame);
-      this.game = this.draft = null;
+      this.game = this.draft = this.calibratedRoleSchema = null;
       this.pollRefresh = false;
       this.cursor = 0;
       this.messages.clear();
@@ -441,9 +647,15 @@
       $('protocol-panel').replaceChildren();
       $('live-votes').replaceChildren();
       $('final-votes').replaceChildren();
-      $('final-indicators').replaceChildren();
+      $('final-metrics').replaceChildren();
+      $('final-metrics').hidden = true;
+      $('final-ovos-body').replaceChildren();
+      $('final-ovos-details').open = false;
+      $('final-ovos-details').hidden = true;
       $('final-cases').replaceChildren();
       $('final-cases').hidden = true;
+      $('final-fates').replaceChildren();
+      $('final-fates').hidden = true;
       $('final-protocol-body').replaceChildren();
       $('final-text-content').replaceChildren();
       $('consequence-photo').removeAttribute('src');
@@ -475,6 +687,8 @@
       const location = window.location.hash.slice(1);
       if (location === 'instruction' || location === 'start') {
         this.screen(location);
+      } else if (location === 'scenarios' && (!this.game || this.game.status === 'draft')) {
+        void this.openScenariosScreen();
       } else if (this.game) {
         const stage = this.gameScreen();
         if (location === 'assistant' && this.game.status === 'completed') this.screen('assistant');
@@ -543,7 +757,7 @@
       if (name === 'instruction') video.play().catch(() => {});
       else video.pause();
 
-      const stage = this.game ? this.gameScreen() : 'settings';
+      const stage = this.game ? this.gameScreen() : 'scenarios';
       if (name === 'start') {
         const link = $('start-link');
         link.href = `#${stage}`;
@@ -598,21 +812,161 @@
 
     initSettings() {
       const settings = this.game.settings;
-      this.questionnaires = this.game.scenario.questionnaires;
       const stored = localStorage.getItem(draftKey(this.game.game_id));
       let savedDraft;
       try { savedDraft = JSON.parse(stored); } catch (_) { savedDraft = null; }
       this.notice('setup-mode');
       const automatic = settings.setup_mode === 'automatic';
-      this.draft = savedDraft?.answers ? savedDraft : {
+      const scenarioId = savedDraft?.scenarioId
+        || this.selectedScenarioId
+        || settings.scenario_id
+        || this.game.scenario.scenario_id
+        || localStorage.getItem(selectedScenarioKey)
+        || 'boiling_point';
+      this.selectedScenarioId = scenarioId;
+      this.draft = savedDraft?.answers ? { ...savedDraft, scenarioId } : {
         mode: automatic ? 'automatic' : 'manual',
         usedDefaults: automatic,
+        scenarioId,
         answers: Object.fromEntries(this.roles.map(({ id }) => [
           id, settings.roles.find((role) => role.role_id === id)?.answers || {},
         ])),
       };
+      this.syncSettingsToScenario();
       const selected = this.roles.find(({ id }) => this.draft.selectedRole === id);
       this.selectRole(selected?.id || this.roles[0].id);
+      if (!this.scenariosCatalog) {
+        const gameId = this.game.game_id;
+        void this.loadScenarios().then(() => {
+          if (this.game?.game_id !== gameId || this.game?.status !== 'draft' || !this.draft) return;
+          this.syncSettingsToScenario();
+          this.saveDraft();
+          if (!this.selectedRole) return;
+          const form = $('role-settings');
+          if (form?.contains(document.activeElement)) {
+            this.renderRoleBriefing(this.selectedRole);
+            this.updateBudgetFieldsInPlace(this.selectedRole);
+            this.renderSettingsNav();
+          } else {
+            this.selectRole(this.selectedRole);
+          }
+        }).catch(() => {});
+      }
+    }
+
+    updateBudgetFieldsInPlace(roleId) {
+      const schema = this.calibratedRoleSchema || this.game?.scenario?.role_settings_schema;
+      const reserve = schema?.[roleId]?.pledged_rub_max;
+      const headerSpan = $('role-settings')?.querySelector('.funding-section .question-group-heading span');
+      if (headerSpan && Number.isInteger(reserve)) {
+        headerSpan.textContent = `${formatNumber.format(reserve / 1_000_000)} млн ₽`;
+      }
+      const capField = this.questionnaires?.[roleId]?.fields?.find((f) => f.id === 'max_money');
+      const number = $('question-max_money');
+      if (!capField?.number_range || !number) return;
+      const { minimum, maximum, unit } = capField.number_range;
+      number.min = minimum;
+      number.max = maximum;
+      const wrapper = number.closest('.range-question');
+      const slider = wrapper?.querySelector('input[type="range"]');
+      if (slider) {
+        slider.min = minimum;
+        slider.max = maximum;
+      }
+      const limits = wrapper?.querySelector('.range-limits');
+      if (limits?.children?.length === 2) {
+        limits.children[0].textContent = `${minimum} ${unit}`;
+        limits.children[1].textContent = `${maximum} ${unit}`;
+      }
+      const value = this.draft?.answers?.[roleId]?.max_money;
+      if (Number.isInteger(value)) {
+        number.value = value;
+        if (slider) {
+          slider.value = value;
+          const fraction = maximum === minimum ? 0 : (value - minimum) / (maximum - minimum);
+          slider.style.setProperty('--fill', `${fraction * 100}%`);
+        }
+        number.removeAttribute('aria-invalid');
+      }
+    }
+
+    syncSettingsToScenario() {
+      const baseQ = structuredClone(this.game.scenario.questionnaires);
+      const baseSchema = structuredClone(this.game.scenario.role_settings_schema || {});
+      const scenarioId = this.draft?.scenarioId || this.game.scenario.scenario_id;
+      const prevScenarioId = this.draft?.activeBudgetScenarioId;
+      if (this.draft && prevScenarioId && prevScenarioId !== scenarioId) {
+        this.draft.maxMoneyByScenario = this.draft.maxMoneyByScenario || {};
+        this.draft.maxMoneyByScenario[prevScenarioId] = Object.fromEntries(
+          Object.keys(baseQ)
+            .filter((roleId) => Number.isInteger(this.draft.answers?.[roleId]?.max_money))
+            .map((roleId) => [roleId, this.draft.answers[roleId].max_money]),
+        );
+      }
+      const card = this.scenarioCard(scenarioId);
+      if (card?.budgets_millions) {
+        const savedForScenario = this.draft?.maxMoneyByScenario?.[scenarioId];
+        for (const roleId of Object.keys(baseQ)) {
+          const budget = card.budgets_millions[roleId];
+          if (budget === undefined) continue;
+          if (baseSchema[roleId]) baseSchema[roleId].pledged_rub_max = budget * 1_000_000;
+          const capField = baseQ[roleId]?.fields?.find((f) => f.id === 'max_money');
+          if (capField?.number_range) {
+            capField.number_range.maximum = budget;
+            capField.label = `Потолок собственного взноса в смету (резерв роли: ${formatNumber.format(budget)} млн ₽)`;
+            if (baseQ[roleId].defaults) baseQ[roleId].defaults.max_money = budget;
+            if (this.draft?.answers?.[roleId]) {
+              const restored = savedForScenario?.[roleId];
+              if (Number.isInteger(restored)) {
+                this.draft.answers[roleId].max_money = Math.min(restored, budget);
+              } else {
+                const prevCap = this.draft.answers[roleId].max_money;
+                if (Number.isInteger(prevCap) && prevCap > budget) {
+                  this.draft.answers[roleId].max_money = budget;
+                }
+              }
+            }
+          }
+        }
+        if (this.draft) this.draft.activeBudgetScenarioId = scenarioId;
+      }
+      this.questionnaires = baseQ;
+      this.calibratedRoleSchema = baseSchema;
+    }
+
+    renderRoleBriefing(roleId) {
+      const box = $('role-briefing');
+      if (!box) return;
+      const scenarioId = this.draft?.scenarioId || this.game?.scenario?.scenario_id;
+      const card = this.scenarioCard(scenarioId);
+      const brief = card?.role_briefings?.[roleId];
+      if (!card || !brief) {
+        box.hidden = true;
+        box.replaceChildren();
+        return;
+      }
+      box.hidden = false;
+      const top = element('div', null, 'role-briefing-top');
+      top.append(
+        element(
+          'span',
+          `Сценарий «${card.title}» (${card.difficulty_label}) · Смета ${formatNumber.format(card.project_cost_millions)} млн ₽`,
+          'role-briefing-meta',
+        ),
+      );
+      const switchLink = element('a', 'Сменить сценарий', 'role-briefing-switch');
+      switchLink.href = '#scenarios';
+      top.append(switchLink);
+
+      const goal = element('h2', `Цель: ${brief.goal_title_ui}`, 'role-briefing-goal');
+      goal.id = 'briefing-goal-title';
+      const hook = element('p', brief.hook_ui, 'role-briefing-hook');
+      const kpi = element('p', brief.kpi_goal_ui, 'role-briefing-kpi');
+      const focusParts = brief.focus_metrics?.length
+        ? `Ориентиры: ${brief.focus_metrics.join(' · ')}. `
+        : '';
+      const hint = element('p', `${focusParts}Агенты этого брифинга не видят — переведите цель в настройки профиля ниже.`, 'role-briefing-focus');
+      box.replaceChildren(top, goal, hook, kpi, hint);
     }
 
     saveDraft() {
@@ -656,6 +1010,7 @@
       this.selectedRole = roleId;
       this.draft.selectedRole = roleId;
       this.notice('settings-error');
+      this.renderRoleBriefing(roleId);
       const form = $('role-settings');
       const role = this.roles.find(({ id }) => id === roleId);
       const heading = element('h2', role.name, 'questionnaire-title');
@@ -736,14 +1091,15 @@
       const answers = this.draft.answers[roleId];
       const budget = element('section', null, 'questionnaire-section funding-section');
       const budgetHeader = element('header', null, 'question-group-heading');
-      const reserve = this.game.scenario.role_settings_schema?.[roleId]?.pledged_rub_max;
+      const schema = this.calibratedRoleSchema || this.game.scenario.role_settings_schema;
+      const reserve = schema?.[roleId]?.pledged_rub_max;
       budgetHeader.append(element('h3', 'Бюджет стороны'));
       if (Number.isInteger(reserve)) budgetHeader.append(element('span', `${formatNumber.format(reserve / 1_000_000)} млн ₽`));
       budget.append(budgetHeader);
 
       const terms = element('section', null, 'questionnaire-section');
       terms.append(element('header', null, 'question-group-heading'));
-      terms.firstChild.append(element('h3', 'Условия переговоров'));
+      terms.firstChild.append(element('h3', 'Стратегия переговоров'));
 
       for (const question of this.questionnaires[roleId].fields) {
         const value = answers[question.id];
@@ -931,9 +1287,10 @@
         this.settingsError(roleId, missing.id, message);
         return;
       }
+      const scenarioId = this.draft.scenarioId || this.game.scenario.scenario_id;
       const payload = this.draft.mode === 'automatic'
-        ? { mode: 'automatic' }
-        : { mode: 'manual', answers: this.draft.answers };
+        ? { mode: 'automatic', scenario_id: scenarioId }
+        : { mode: 'manual', scenario_id: scenarioId, answers: this.draft.answers };
       let saved;
       try {
         saved = await api(`/${id}/settings`, 'PUT', payload);
@@ -1188,7 +1545,7 @@
     }
 
     renderProtocol(container, withTitle = true) {
-      const { protocol, forecast } = this.game;
+      const { protocol } = this.game;
       container.hidden = !protocol;
       container.replaceChildren();
       if (!protocol) return;
@@ -1216,18 +1573,59 @@
         items.append(group);
       }
       container.append(items);
-      if (forecast) this.renderIndicators(container, forecast, 'Прогноз при принятии', 'h3');
-    }
-
-    renderIndicators(container, projection, title, heading = 'h2') {
-      container.append(element(heading, title));
-      const list = element('dl', null, 'indicators');
-      for (const metric of projection.indicators) {
-        const group = element('div');
-        group.append(element('dt', metric.label), element('dd', readableValue(metric.final_value)));
-        list.append(group);
+      if (protocol.ovos_status || protocol.warnings?.length) {
+        const ovosBlock = element('div', null, 'protocol-ovos');
+        ovosBlock.append(element('h3', 'Проверка ОВОС и санитарный статус'));
+        if (protocol.ovos_status) {
+          const summary = element('dl', null, 'protocol-list');
+          const ovosRow = element('div');
+          ovosRow.append(element('dt', 'Риск оспаривания ОВОС'), element('dd', protocol.ovos_status.ovos_risk_label));
+          const healthRow = element('div');
+          healthRow.append(element('dt', 'Санитарный риск'), element('dd', protocol.ovos_status.health_risk_label));
+          summary.append(ovosRow, healthRow);
+          if (protocol.ovos_status.repeat_accident_risk_pct != null) {
+            const accRow = element('div');
+            accRow.append(
+              element('dt', 'Риск повторной аварии (10 лет)'),
+              element('dd', `${protocol.ovos_status.repeat_accident_risk_pct}% (${protocol.ovos_status.repeat_accident_label})`),
+            );
+            summary.append(accRow);
+          }
+          ovosBlock.append(summary);
+          if (protocol.ovos_status.criteria?.length) {
+            ovosBlock.append(element('h4', 'Критерии ОВОС', 'ovos-subtitle'));
+            const criteriaList = element('dl', null, 'protocol-list');
+            for (const item of protocol.ovos_status.criteria) {
+              const row = element('div');
+              row.append(
+                element('dt', item.label),
+                element('dd', item.passed ? 'OK' : `РИСК — ${item.detail}`, item.passed ? '' : 'metric-alert'),
+              );
+              criteriaList.append(row);
+            }
+            ovosBlock.append(criteriaList);
+          }
+        }
+        if (protocol.warnings?.length) {
+          ovosBlock.append(element('h4', 'Замечания процедуры', 'ovos-subtitle'));
+          const warnList = element('dl', null, 'protocol-list ovos-warnings-list');
+          for (const text of protocol.warnings) {
+            const row = element('div');
+            const colon = text.indexOf(':');
+            if (colon > 0 && colon < 56) {
+              row.append(
+                element('dt', text.slice(0, colon).trim()),
+                element('dd', text.slice(colon + 1).trim()),
+              );
+            } else {
+              row.append(element('dt', 'Риск'), element('dd', text));
+            }
+            warnList.append(row);
+          }
+          ovosBlock.append(warnList);
+        }
+        container.append(ovosBlock);
       }
-      container.append(list);
     }
 
     renderRealCases(container, result) {
@@ -1246,6 +1644,283 @@
         list.append(row);
       }
       container.append(list);
+    }
+
+    renderFinalFates(container, result) {
+      const fates = result.role_fates;
+      container.replaceChildren();
+      container.hidden = !fates || typeof fates !== 'object';
+      if (container.hidden) return;
+
+      const roleOrder = ['industrial_holding', 'city_administration', 'regional_government', 'city_residents', 'environmental_ngo'];
+      const cards = [];
+      const formatSignedMln = (value) => {
+        const num = Number(value || 0);
+        const sign = num > 0 ? '+' : num < 0 ? '−' : '';
+        return `${sign}${formatNumber.format(Math.abs(num))} млн ₽`;
+      };
+
+      for (const roleId of roleOrder) {
+        const fate = fates[roleId];
+        if (!fate) continue;
+        const tone = ['danger', 'warning', 'success', 'neutral'].includes(fate.tone) ? fate.tone : 'neutral';
+        const card = element('article', null, `fate-card fate-tone-${tone}`);
+        const top = element('div', null, 'fate-top');
+        top.append(
+          element('h3', this.roleName(roleId), 'fate-role'),
+          element('p', fate.title, 'fate-title'),
+        );
+        if (fate.status_label && fate.status_label !== fate.title) {
+          top.append(element('p', fate.status_label, 'fate-status'));
+        }
+        top.append(element('p', fate.summary, 'fate-summary'));
+        if (fate.tags?.length) {
+          top.append(element('p', fate.tags.join(' · '), 'fate-tags-line'));
+        }
+        card.append(top);
+
+        const footer = element('footer', null, 'fate-footer');
+        if (fate.kpi_mln != null) {
+          const benefit = element('div', null, 'fate-benefit');
+          benefit.append(
+            element('span', 'Личная выгода', 'fate-benefit-label'),
+            element('span', formatSignedMln(fate.kpi_mln), `fate-benefit-value${Number(fate.kpi_mln) < 0 ? ' metric-alert' : ''}`),
+          );
+          footer.append(benefit);
+        }
+        const swatch = element('span', '', `fate-swatch fate-swatch-${tone}`);
+        swatch.setAttribute('role', 'img');
+        swatch.setAttribute('aria-label', fate.tone_label || tone);
+        swatch.setAttribute('title', fate.tone_label || tone);
+        footer.append(swatch);
+        card.append(footer);
+        cards.push(card);
+      }
+
+      if (!cards.length) {
+        container.hidden = true;
+        return;
+      }
+      container.append(element('h2', 'Судьба сторон'));
+      const grid = element('div', null, 'fates-grid');
+      grid.append(...cards);
+      container.append(grid);
+    }
+
+    renderFinalMetrics(container, result) {
+      const { metrics, kpis, ovos_review: ovos } = result;
+      container.replaceChildren();
+      container.hidden = !metrics && !kpis;
+      if (!metrics && !kpis) return;
+
+      const formatSignedMln = (value) => {
+        const num = Number(value || 0);
+        const sign = num > 0 ? '+' : num < 0 ? '−' : '';
+        return `${sign}${formatNumber.format(Math.abs(num))} млн ₽`;
+      };
+      const formatSignedInt = (value) => {
+        const num = Number(value || 0);
+        const sign = num > 0 ? '+' : num < 0 ? '−' : '';
+        return `${sign}${formatNumber.format(Math.abs(num))}`;
+      };
+
+      if (metrics) {
+        container.append(element('h2', 'Итоги за 10 лет'));
+        const list = element('dl', null, 'protocol-list');
+        const addRow = (label, value, cls = '') => {
+          const row = element('div');
+          row.append(element('dt', label), element('dd', value, cls));
+          list.append(row);
+        };
+        const h = metrics.health;
+        const m = metrics.migration;
+        const e = metrics.esg;
+        const p = metrics.political;
+        const acc = ovos?.repeat_accident;
+        addRow('Потеряли здоровье', `${formatNumber.format(h.lost_health)} чел.`);
+        addRow('Тяжёлые / летальные исходы', `${formatNumber.format(h.deaths)} чел. (${h.death_rate_pct}%)`);
+        addRow('Медико-экономический ущерб', `${formatNumber.format(h.health_damage_mln)} млн ₽`);
+        addRow('Чистая миграция', `${formatSignedInt(m.net_migration)} чел.`);
+        addRow('Капитализация города', `${m.city_capital_pct > 0 ? '+' : ''}${String(m.city_capital_pct).replace('.', ',')}% (${formatSignedMln(m.city_capital_delta_mln)})`);
+        addRow('ESG-капитализация холдинга', formatSignedMln(e.esg_delta_mln));
+        addRow('Статус мэра', p.mayor_status);
+        addRow('Статус губернатора', p.governor_status);
+        if (acc && acc.risk_pct != null) {
+          const verdict = acc.rolled
+            ? (acc.occurred ? 'произошла' : 'не произошла')
+            : 'не разыграна';
+          addRow(
+            'Повторная авария',
+            `${acc.risk_pct}% (${acc.label}) — ${verdict}`,
+            acc.occurred ? 'metric-alert' : '',
+          );
+        }
+        const protest = ovos?.protest_risk;
+        if (protest && protest.risk_pct != null) {
+          const verdict = protest.rolled
+            ? (protest.occurred ? 'произошли' : 'не произошли')
+            : 'не разыграны';
+          addRow(
+            'Протесты и иски',
+            `${protest.risk_pct}% (${protest.label}) — ${verdict}`,
+            protest.occurred ? 'metric-alert' : '',
+          );
+        }
+        container.append(list);
+      }
+
+      if (kpis) {
+        container.append(element('h3', 'Личная выгода сторон'));
+        const roleOrder = ['industrial_holding', 'city_administration', 'regional_government', 'city_residents', 'environmental_ngo'];
+        const hasScenario = roleOrder.some((roleId) => kpis[roleId]?.scenario_delta_mln !== undefined);
+        const table = element('table', null, 'metrics-table');
+        const head = element('thead');
+        const hr = element('tr');
+        hr.append(element('th', 'Роль'), element('th', 'Личная выгода (10 лет)'));
+        if (hasScenario) hr.append(element('th', 'Эффект сценария'));
+        head.append(hr);
+        table.append(head);
+        const body = element('tbody');
+        for (const roleId of roleOrder) {
+          const kpi = kpis[roleId];
+          if (!kpi) continue;
+          const tr = element('tr');
+          const kpiCls = Number(kpi.total_mln) < 0 ? 'metric-alert' : '';
+          tr.append(
+            element('td', this.roleName(roleId)),
+            element('td', formatSignedMln(kpi.total_mln), `num ${kpiCls}`.trim()),
+          );
+          if (hasScenario) {
+            const sVal = kpi.scenario_delta_mln;
+            const sCls = Number(sVal) < 0 ? 'metric-alert' : '';
+            tr.append(element('td', sVal != null ? formatSignedMln(sVal) : '—', `num ${sCls}`.trim()));
+          }
+          body.append(tr);
+        }
+        table.append(body);
+        container.append(table);
+      }
+    }
+
+    renderFinalOvosDetails(details, body, result) {
+      const { public_discussion_protocol: rows, ovos_review: ovos, kpis } = result;
+      body.replaceChildren();
+      const hasContent = Boolean(rows?.length || ovos || kpis);
+      details.hidden = !hasContent;
+      if (!hasContent) return;
+
+      const formatSignedMln = (value) => {
+        const num = Number(value || 0);
+        const sign = num > 0 ? '+' : num < 0 ? '−' : '';
+        return `${sign}${formatNumber.format(Math.abs(num))} млн ₽`;
+      };
+
+      if (rows?.length) {
+        body.append(element('h3', 'Протокол общественных обсуждений (ОВОС)'));
+        const table = element('table', null, 'metrics-table');
+        const head = element('thead');
+        const hr = element('tr');
+        hr.append(element('th', 'Критерий'), element('th', 'Статус'), element('th', 'Комментарий'));
+        head.append(hr);
+        table.append(head);
+        const tbody = element('tbody');
+        for (const row of rows) {
+          const tr = element('tr');
+          tr.append(element('td', row.criterion), element('td', row.status), element('td', row.note));
+          tbody.append(tr);
+        }
+        table.append(tbody);
+        body.append(table);
+      }
+
+      if (ovos) {
+        const notes = [];
+        for (const t of ovos.challenge?.triggers || []) {
+          notes.push(`Оспаривание ОВОС: ${t.label} (+${t.delay_months} мес., штраф HLD −${t.fine_mln} млн ₽).`);
+        }
+        if (ovos.pdk_breach?.breached) {
+          notes.push(`Срыв ПДК: ${(ovos.pdk_breach.reasons || []).join('; ')} (штраф HLD −${ovos.pdk_breach.fine_mln} млн ₽).`);
+        }
+        const acc = ovos.repeat_accident;
+        if (acc?.rolled) {
+          notes.push(
+            `Проверка повторной аварии (seed ${acc.seed}): риск ${acc.risk_pct}% — ${acc.occurred ? 'произошла (+20% к потерям здоровья, штраф HLD −100 млн ₽)' : 'не произошла'}.`,
+          );
+        }
+        const formatImpact = (val, unit = ' млн ₽', signed = true) => {
+          const num = Number(val);
+          if (!Number.isFinite(num) || num === 0) return null;
+          const prefix = num < 0 ? '−' : (signed ? '+' : '');
+          return `${prefix}${Math.abs(num)}${unit}`;
+        };
+        const formatEventEffects = (item) => {
+          const parts = [];
+          for (const [field, label] of [
+            ['fine_holding_mln', 'HLD'],
+            ['fine_region_mln', 'REG'],
+            ['fine_admin_mln', 'ADM'],
+          ]) {
+            const val = Number(item?.[field] || 0);
+            if (val) parts.push(`${label} −${Math.abs(val)} млн ₽`);
+          }
+          const esgText = formatImpact(item?.esg_penalty_mln);
+          if (esgText) parts.push(`ESG ${esgText}`);
+          const migText = formatImpact(item?.migration_penalty, ' чел.');
+          if (migText) parts.push(`миграция ${migText}`);
+          return parts.join(', ');
+        };
+        const protest = ovos.protest_risk;
+        if (protest?.rolled && protest.risk_pct > 0) {
+          notes.push(
+            `Проверка протестов и исков (seed ${protest.seed}): риск ${protest.risk_pct}% (${protest.label}) — ${protest.occurred ? `произошли (${formatEventEffects(protest)})` : 'не произошли'}.`,
+          );
+        }
+        const sabs = ovos.sabotages || {};
+        for (const item of Object.values(sabs)) {
+          if (!item?.triggered) continue;
+          const title = item.title || 'Кризисное событие';
+          const reason = item.reason ? `: ${item.reason}` : '';
+          const effects = formatEventEffects(item);
+          notes.push(`${title}${reason}${effects ? ` (${effects})` : ''}.`);
+        }
+        if (notes.length) {
+          body.append(element('h3', 'Сработавшие события и проверки'));
+          const ul = element('ul', null, 'protocol-warnings');
+          for (const text of notes) ul.append(element('li', text));
+          body.append(ul);
+        }
+      }
+
+      if (kpis) {
+        body.append(element('h3', 'Слагаемые KPI по ролям'));
+        const roleOrder = ['industrial_holding', 'city_administration', 'regional_government', 'city_residents', 'environmental_ngo'];
+        for (const roleId of roleOrder) {
+          const kpi = kpis[roleId];
+          if (!kpi?.breakdown?.length) continue;
+          const wrap = element('div', null, 'kpi-breakdown');
+          wrap.append(element('h4', `${this.roleName(roleId)}: ${formatSignedMln(kpi.total_mln)}`));
+          const dl = element('dl', null, 'protocol-list');
+          for (const item of kpi.breakdown) {
+            const row = element('div');
+            row.append(
+              element('dt', item.label),
+              element('dd', formatSignedMln(item.value_mln), Number(item.value_mln) < 0 ? 'metric-alert' : ''),
+            );
+            dl.append(row);
+          }
+          for (const eff of kpi.scenario_effects || []) {
+            if (eff.triggered) continue;
+            const row = element('div');
+            row.append(
+              element('dt', `Условия сценария: ${eff.label}`),
+              element('dd', '0 млн ₽'),
+            );
+            dl.append(row);
+          }
+          wrap.append(dl);
+          body.append(wrap);
+        }
+      }
     }
 
     renderVotes(container) {
@@ -1297,7 +1972,6 @@
       $('retry-result').hidden = !game.available_actions.includes('retry_result');
       $('final-heading').hidden = !result;
       $('final-sidebar').hidden = !result && !game.protocol && !game.vote_summary;
-      $('final-indicators').hidden = !result;
 
       this.renderVotes($('final-votes'));
       $('final-protocol').hidden = !game.protocol;
@@ -1308,23 +1982,33 @@
       }
       if (result) {
         $('outcome-title').textContent = result.outcome_title;
-        $('newspaper-horizon').textContent = result.period_months === 120
+        const horizonText = result.period_months === 120
           ? 'Город через 10 лет'
           : `Город через ${result.period_months} мес.`;
+        $('newspaper-horizon').textContent = result.scenario_title
+          ? `${result.scenario_title} · ${horizonText}`
+          : horizonText;
         $('final-photo').hidden = !result.image_url;
         if (result.image_url) $('consequence-photo').src = result.image_url;
         else $('consequence-photo').removeAttribute('src');
         const paragraphs = (result.herald_text || '').trim().split(/\n\s*\n/).filter(Boolean);
         $('final-text-content').replaceChildren(...paragraphs.map((paragraph) => element('p', paragraph)));
         this.renderRealCases($('final-cases'), result);
-        $('final-indicators').replaceChildren();
-        this.renderIndicators($('final-indicators'), result, 'Итоговые показатели');
+        this.renderFinalFates($('final-fates'), result);
+        this.renderFinalMetrics($('final-metrics'), result);
+        this.renderFinalOvosDetails($('final-ovos-details'), $('final-ovos-body'), result);
       } else {
         $('final-photo').hidden = true;
         $('consequence-photo').removeAttribute('src');
         $('final-text-content').replaceChildren();
         $('final-cases').replaceChildren();
         $('final-cases').hidden = true;
+        $('final-fates').replaceChildren();
+        $('final-fates').hidden = true;
+        $('final-metrics').replaceChildren();
+        $('final-metrics').hidden = true;
+        $('final-ovos-body').replaceChildren();
+        $('final-ovos-details').hidden = true;
       }
       const hasMessages = this.messages.size > 0;
       $('journal-archive').hidden = !hasMessages;

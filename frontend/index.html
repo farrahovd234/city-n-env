@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#ffffff">
   <title>Город N</title>
-  <link rel="stylesheet" href="style.css">
-  <script src="app.js" defer></script>
+  <link rel="stylesheet" href="style.css?v=11">
+  <script src="app.js?v=16" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-info-col">Перейти к содержанию</a>
@@ -27,6 +27,31 @@
           </div>
         </div>
 
+        <!-- Экран 1б: Выбор сценария -->
+        <div class="screen-view" data-screen-view="scenarios" hidden>
+          <div class="final-photo-container" id="scenario-photo-box">
+            <img id="scenario-photo" alt="">
+          </div>
+          <header class="final-heading">
+            <p class="eyebrow-mono" id="scenario-meta"></p>
+            <h2 class="final-outcome-title" id="scenario-title"></h2>
+            <p class="scenario-tagline" id="scenario-tagline"></p>
+          </header>
+          <p id="scenario-load-error" class="notice notice-error" role="alert" hidden></p>
+          <div class="final-text scenario-story">
+            <p id="scenario-prologue"></p>
+            <p id="scenario-dilemma" class="scenario-dilemma"></p>
+          </div>
+          <section class="doc-section scenario-facts" id="scenario-facts" aria-labelledby="scenario-facts-title">
+            <h2 id="scenario-facts-title">Параметры и баланс сценария</h2>
+            <dl class="protocol-list" id="scenario-numbers"></dl>
+            <div id="scenario-conditions-wrap" hidden>
+              <h3>Отягощающие условия</h3>
+              <ul class="protocol-warnings" id="scenario-conditions"></ul>
+            </div>
+          </section>
+        </div>
+
         <!-- Экран 2: Инструкция (Видео и текст) -->
         <div class="screen-view" data-screen-view="instruction" hidden>
           <div class="video-container">
@@ -39,25 +64,26 @@
               <h2>О чём эта игра</h2>
               <p>
                 Очистные сооружения города N изношены на 70%. После аварии на предприятии река загрязнена,
-                и пять сторон должны за столом переговоров решить, кто оплатит реконструкцию сметы в
-                <strong>270 млн ₽</strong>, когда запустят очистные и как обеспечат горожан чистой водой на время работ.
+                и пять сторон должны за столом переговоров решить, кто оплатит реконструкцию (от
+                <strong>1 000 до 1 150 млн ₽</strong> в зависимости от выбранного сценария), когда запустят
+                очистные и какие гарантии получат жители и экологи.
               </p>
             </header>
 
             <section class="instruction-section" aria-labelledby="inst-roles-title">
-              <h3 id="inst-roles-title">Пять сторон за столом</h3>
+              <h3 id="inst-roles-title">Пять сторон за столом (ориентиры базового сценария «Точка кипения»)</h3>
               <dl class="instruction-list">
                 <div>
                   <dt>Администрация города</dt>
-                  <dd>Резерв бюджета — 30 млн ₽. При включении подвоза питьевой воды 20 млн ₽ резервируются на воду, допустимый взнос в реконструкцию — до 10 млн ₽.</dd>
+                  <dd>Базовый резерв — 150 млн ₽. Подвоз питьевой воды резервирует 50 млн ₽ (70 млн ₽ в засуху), заморозка тарифов — 40 млн ₽; приёмка ОВОС бесплатна для города и стоит 20 млн ₽ холдингу.</dd>
                 </div>
                 <div>
                   <dt>Промкомплекс</dt>
-                  <dd>Резерв — 180 млн ₽. Градообразующее предприятие (3 000 рабочих мест и источник тепла); может работать на 100% или временно снизить мощность до 70%.</dd>
+                  <dd>Базовый резерв — 650 млн ₽. Градообразующее предприятие (3 000 рабочих мест); режим 70% стоит 60 млн ₽, НДТ — 60 млн ₽, ускорение до 24 мес. — 50 млн ₽, налоговые льготы региона добавляют +80 млн ₽.</dd>
                 </div>
                 <div>
                   <dt>Регион</dt>
-                  <dd>Резерв софинансирования — 90 млн ₽. Председатель согласительной комиссии; решает вопросы региональной поддержки и налоговых льгот.</dd>
+                  <dd>Базовый резерв софинансирования — 430 млн ₽. Председатель согласительной комиссии; предоставление налоговых льгот холдингу стоит бюджету области 40 млн ₽, контроль ПДК — 10 млн ₽.</dd>
                 </div>
                 <div>
                   <dt>Жители</dt>
@@ -65,7 +91,7 @@
                 </div>
                 <div>
                   <dt>Эко-НКО</dt>
-                  <dd>Финансовый взнос — 0 млн ₽. Отвечает за независимые замеры, экологический контроль и публикацию открытых данных датчиков.</dd>
+                  <dd>Базовый целевой грант — 50 млн ₽. Установка открытых датчиков 24/7 стоит 30 млн ₽, оставшиеся средства можно направить в софинансирование сметы или требовать план снижения ПДК.</dd>
                 </div>
               </dl>
             </section>
@@ -74,20 +100,24 @@
               <h3 id="inst-steps-title">Как проходит партия</h3>
               <ol class="instruction-steps">
                 <li>
-                  <strong>Настройте анкеты сторон</strong>
-                  <p>Задайте позиции всех пяти участников вручную (стартовый и комфортный взносы, жёсткий потолок, условия, красные линии и личные инструкции) или нажмите «Автонастройка», чтобы применить готовый набор ответов и при желании отредактировать его.</p>
+                  <strong>Выберите сценарий</strong>
+                  <p>Перед стартом выберите одну из четырёх ситуаций города N с разными резервами, ценой мер, рисками ОВОС и скрытыми целями каждой роли.</p>
+                </li>
+                <li>
+                  <strong>Настройте стратегию сторон</strong>
+                  <p>Изучите закрытый брифинг роли (эту часть видите только вы) и задайте агенту стратегический профиль: стиль переговоров, горизонт планирования, доверие к партнёрам, отношение к рискам, приоритет цели, потолок взноса и личные инструкции — либо нажмите «Автонастройка».</p>
                 </li>
                 <li>
                   <strong>Проследите за тремя раундами переговоров</strong>
-                  <p>Агенты последовательно проходят раунды «Позиции», «Переговоры» и «Поправки» (до 15 реплик), выдвигая предложения и отвечая на требования других сторон.</p>
+                  <p>Агенты последовательно проходят раунды «Позиции», «Переговоры» и «Поправки», выдвигая предложения и отвечая на требования других сторон.</p>
                 </li>
                 <li>
                   <strong>Голосование по общему протоколу</strong>
-                  <p>По итогам обсуждения фиксируется проект протокола. Для его принятия нужно большинство голосов «за» (не менее 3 из 5), даже если смета в 270 млн ₽ покрыта не полностью — дефицит передаётся в модель последствий и влияет на сроки и исполнение. Стороны могут голосовать «за», «против» или «воздержался»; при нарушении обязательных красных линий своей анкеты сторона голосует «против».</p>
+                  <p>По итогам обсуждения фиксируется проект протокола и процедура ОВОС. Для принятия протокола нужно большинство голосов «за» (не менее 3 из 5), даже если смета покрыта не полностью — дефицит сдвигает сроки, но при слишком малом сборе стройка не начнётся.</p>
                 </li>
                 <li>
                   <strong>Итоги через 10 лет и Помощник</strong>
-                  <p>Любой исход передаётся в математическую модель последствий, которая показывает состояние города и реки через десять лет. После завершения партии откройте «Помощник»: он разберёт реплики выбранной стороны со ссылками на журнал и подскажет, что сохранить или изменить в анкете.</p>
+                  <p>Математическая модель рассчитывает последствия за 10 лет: здоровье, миграцию, капитализацию города, ESG, судьбы 5 ролей и сценарный эффект к личной выгоде. После финала откройте «Помощник» для разбора реплик.</p>
                 </li>
               </ol>
             </section>
@@ -100,6 +130,7 @@
             <p id="setup-mode" class="setup-status" role="status" hidden></p>
           </div>
           <p id="settings-error" class="notice notice-error" role="alert" hidden></p>
+          <section class="role-briefing" id="role-briefing" aria-labelledby="briefing-goal-title" hidden></section>
           <form id="role-settings" class="questionnaire" novalidate></form>
         </div>
 
@@ -132,10 +163,15 @@
           <p id="result-error" class="notice notice-error" role="alert" hidden></p>
           <article class="final-text herald-text" id="final-text-content"></article>
           <section class="doc-section final-cases" id="final-cases" hidden></section>
+          <section class="doc-section final-fates" id="final-fates" hidden></section>
 
           <div class="final-documents" id="final-sidebar" hidden>
             <section id="final-votes" class="doc-section" hidden></section>
-            <section id="final-indicators" class="doc-section" hidden></section>
+            <section id="final-metrics" class="doc-section" hidden></section>
+            <details class="doc-section doc-details" id="final-ovos-details" hidden>
+              <summary>Подробный расчёт и протокол ОВОС</summary>
+              <div id="final-ovos-body"></div>
+            </details>
             <details class="doc-section doc-details" id="final-protocol" hidden>
               <summary id="final-protocol-title"></summary>
               <div id="final-protocol-body"></div>
@@ -169,10 +205,25 @@
           <h1 class="menu-title">СИТУАЦИЯ В ГОРОДЕ N</h1>
           <nav class="menu-grid" aria-label="Главное меню">
             <div class="menu-items-group">
-              <a href="#settings" class="menu-link" id="start-link">ИГРАТЬ</a>
+              <a href="#scenarios" class="menu-link" id="start-link">ИГРАТЬ</a>
               <a href="#instruction" class="menu-link">ИНСТРУКЦИЯ</a>
               <button type="button" class="menu-btn" id="my-games" hidden>МОИ ИГРЫ</button>
               <button type="button" class="menu-btn" id="exit-btn">ВЫХОД</button>
+            </div>
+          </nav>
+        </div>
+
+        <!-- Меню: Выбор сценария -->
+        <div class="menu-view" data-menu-view="scenarios" hidden>
+          <h1 class="menu-title">ВЫБЕРИТЕ СЦЕНАРИЙ</h1>
+          <nav class="menu-grid menu-grid-single" aria-label="Выбор сценария">
+            <div class="menu-col-stack">
+              <ol class="menu-items-group roles-list scenarios-list" id="scenarios-nav"></ol>
+            </div>
+            <div class="menu-action-col">
+              <button type="button" class="menu-btn menu-btn-primary" id="play-scenario-btn">ИГРАТЬ</button>
+              <a href="#instruction" class="menu-link menu-link-secondary">ИНСТРУКЦИЯ</a>
+              <a href="#start" class="menu-link menu-link-secondary">НА ГЛАВНУЮ</a>
             </div>
           </nav>
         </div>
@@ -182,7 +233,7 @@
           <h1 class="menu-title">ИНСТРУКЦИЯ</h1>
           <nav class="menu-grid" aria-label="Меню правил">
             <div class="menu-items-group">
-              <a href="#settings" class="menu-link" id="rules-return">ИГРАТЬ</a>
+              <a href="#scenarios" class="menu-link" id="rules-return">ИГРАТЬ</a>
               <a href="#start" class="menu-link">НАЗАД</a>
             </div>
           </nav>
